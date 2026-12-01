@@ -153,3 +153,6 @@ python -m http.server 8000 --directory web
 ```bash
 node scripts/check.mjs reference.json
 ```
+
+## 授權
+[MIT](LICENSE)。歌詞、音訊與訓練資料不在授權範圍內，也沒有包含在這個 repo。
