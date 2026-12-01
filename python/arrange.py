@@ -499,6 +499,7 @@ def describe(song, labels, R: Rules) -> dict:
         "max_solo_s": max(solo or [0]), "half_balance": max(half),
         "switch_at_section": float(np.mean([song["sections"][i] != song["sections"][i - 1] for i in sw_idx])) if sw_idx else 0.0,
         "repeat_consistency": 1.0 - inconsistency(song, labels),
+        "dur_s": tot,
     }
     if song["has_time"]:
         st["switch_tight"] = float(np.mean([gap[i] < 0.15 for i in sw_idx])) if sw_idx else 0.0
@@ -515,7 +516,8 @@ def problems(st, R: Rules) -> list[str]:
         out.append("ab_share")
     if st["short_solo"]:
         out.append("short_solo")
-    if st["half_balance"] > R.half_tol:
+    # halves are only checked when each half has room for two turns
+    if st["half_balance"] > R.half_tol and st.get("dur_s", np.inf) >= 8 * R.min_solo_s:
         out.append("half_balance")
     if st["max_solo_s"] > 2 * R.max_solo_s:
         out.append("long_solo")
@@ -673,6 +675,43 @@ def repair(song, labels, R: Rules, rounds=30) -> list[str]:
     return cur
 
 
+def rebalance(song, labels, R: Rules, rounds=30, max_len=12) -> list[str]:
+    """Last resort when the two singers are still uneven (mostly very short songs, where the turn
+    lengths and chorus share leave no balanced option): even singing time comes first. Give any
+    stretch of up to `max_len` lines another part (A, B or AB), keeping the change that most
+    improves (balance check passes, chorus share stays in range so it never turns into one long
+    chorus, fewer failed checks, balance within the target, smoothness)."""
+    sw = switch_costs(song, R)
+
+    def key(lab):
+        st = describe(song, lab, R)
+        c = sum(sw[i] for i in range(1, len(lab)) if lab[i] != lab[i - 1])
+        v = st["balance"] + R.half_weight * st["half_balance"] + 0.02 * c
+        if R.consistency_weight:
+            v += R.consistency_weight * (1.0 - st["repeat_consistency"])
+        P = st["problems"]
+        return ("balance" in P, "ab_share" in P, len(P), st["balance"] > R.balance_tol, v)
+
+    cur = list(labels)
+    cs = key(cur)
+    n = len(cur)
+    for _ in range(rounds):
+        best = None
+        for i in range(n):
+            for j in range(i + 1, min(n, i + max_len) + 1):
+                for y in LAB:
+                    if all(x == y for x in cur[i:j]):
+                        continue
+                    cand = cur[:i] + [y] * (j - i) + cur[j:]
+                    c = key(cand)
+                    if c < cs and (best is None or c < best[0]):
+                        best = (c, cand)
+        if best is None:
+            break
+        cs, cur = best
+    return cur
+
+
 def _key(st):
     return (len(st["problems"]), st["balance"] + 0.3 * st["half_balance"])
 
@@ -717,6 +756,15 @@ def arrange(song: dict, p_ab, R: Rules | None = None) -> Result:
         ts = describe(song, t, R)
         if len(ts["problems"]) < len(res.stats["problems"]):
             res = Result(t, ts, "template")
+    if "balance" in res.stats["problems"]:
+        Rb = R if res.method == "template" else used
+        lab = rebalance(song, res.labels, Rb)
+        st = describe(song, lab, Rb)
+        if "balance" not in st["problems"] or st["balance"] < res.stats["balance"]:
+            res = Result(lab, st, res.method + "+rebalance")
+            res.relaxed = None if Rb is R else {"min_solo_s": Rb.min_solo_s, "min_ab_s": Rb.min_ab_s}
+            if "balance" not in adjusted:
+                adjusted.append("balance")
     res.adjusted = adjusted
     return res
 

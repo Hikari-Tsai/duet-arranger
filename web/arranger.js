@@ -377,6 +377,7 @@ export function describe(song, labels, R) {
     max_solo_s: solo.length ? Math.max(...solo) : 0, half_balance: Math.max(...half),
     switch_at_section: swIdx.length ? mean(swIdx.map((i) => +(song.sections[i] !== song.sections[i - 1]))) : 0,
     repeat_consistency: 1 - inconsistency(song, labels),
+    dur_s: tot,
   };
   if (song.has_time) {
     st.switch_tight = swIdx.length ? mean(swIdx.map((i) => +(gap[i] < 0.15))) : 0;
@@ -391,7 +392,8 @@ export function problems(st, R) {
   if (st.balance > 2 * R.balance_tol) out.push("balance");
   if (!(R.ab_range[0] - 0.05 <= st.ab_share && st.ab_share <= R.ab_range[1] + 0.05)) out.push("ab_share");
   if (st.short_solo) out.push("short_solo");
-  if (st.half_balance > R.half_tol) out.push("half_balance");
+  // halves are only checked when each half has room for two turns
+  if (st.half_balance > R.half_tol && !(st.dur_s < 8 * R.min_solo_s)) out.push("half_balance");
   if (st.max_solo_s > 2 * R.max_solo_s) out.push("long_solo");
   return out;
 }
@@ -528,6 +530,45 @@ export function repair(song, labels, R, rounds = 30) {
   return cur;
 }
 
+const lexLt = (x, y) => {
+  for (let k = 0; k < x.length; k++) if (x[k] !== y[k]) return x[k] < y[k];
+  return false;
+};
+
+/** Last resort when the two singers are still uneven (mostly very short songs, where the turn
+ *  lengths and chorus share leave no balanced option): even singing time comes first. Give any
+ *  stretch of up to maxLen lines another part (A, B or AB), keeping the change that most improves
+ *  (balance check passes, chorus share stays in range so it never turns into one long chorus,
+ *  fewer failed checks, balance within the target, smoothness). */
+export function rebalance(song, labels, R, rounds = 30, maxLen = 12) {
+  const sw = switchCosts(song, R);
+  const key = (lab) => {
+    const st = describe(song, lab, R);
+    let c = 0;
+    for (let i = 1; i < lab.length; i++) if (lab[i] !== lab[i - 1]) c += sw[i];
+    let v = st.balance + R.half_weight * st.half_balance + 0.02 * c;
+    if (R.consistency_weight) v += R.consistency_weight * (1 - st.repeat_consistency);
+    const P = st.problems;
+    return [+P.includes("balance"), +P.includes("ab_share"), P.length, +(st.balance > R.balance_tol), v];
+  };
+  let cur = [...labels], cs = key(cur);
+  const n = cur.length;
+  for (let r = 0; r < rounds; r++) {
+    let best = null;
+    for (let i = 0; i < n; i++)
+      for (let j = i + 1; j <= Math.min(n, i + maxLen); j++)
+        for (const y of LAB) {
+          if (cur.slice(i, j).every((x) => x === y)) continue;
+          const cand = [...cur.slice(0, i), ...Array(j - i).fill(y), ...cur.slice(j)];
+          const c = key(cand);
+          if (lexLt(c, cs) && (best === null || lexLt(c, best[0]))) best = [c, cand];
+        }
+    if (best === null) break;
+    [cs, cur] = best;
+  }
+  return cur;
+}
+
 const key = (st) => [st.problems.length, st.balance + 0.3 * st.half_balance];
 
 function search(song, pAb, R, adjusted) {
@@ -565,6 +606,16 @@ export function arrange(song, pAb, R = RULES) {
     const t = template(song, pAb);
     const ts = describe(song, t, R);
     if (ts.problems.length < res.stats.problems.length) res = { labels: t, stats: ts, method: "template", relaxed: null };
+  }
+  if (res.stats.problems.includes("balance")) {
+    const Rb = res.method === "template" ? R : used;
+    const lab = rebalance(song, res.labels, Rb);
+    const st = describe(song, lab, Rb);
+    if (!st.problems.includes("balance") || st.balance < res.stats.balance) {
+      res = { labels: lab, stats: st, method: res.method + "+rebalance",
+        relaxed: Rb === R ? null : { min_solo_s: Rb.min_solo_s, min_ab_s: Rb.min_ab_s } };
+      if (!adjusted.includes("balance")) adjusted.push("balance");
+    }
   }
   res.adjusted = adjusted;
   return res;
