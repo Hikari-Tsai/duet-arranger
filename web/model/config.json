@@ -1,0 +1,38 @@
+{
+ "features": [
+  "rel_pos",
+  "rel_time",
+  "sec_rel",
+  "pos_in_sec",
+  "sec_len",
+  "sec_first",
+  "sec_last",
+  "char_len",
+  "max_sim",
+  "n_near",
+  "n_exact",
+  "stripe",
+  "stripe_count",
+  "sec_rep_frac",
+  "nb_stripe",
+  "occ_rank",
+  "is_last_occ",
+  "log_dur",
+  "gap_prev",
+  "gap_next",
+  "same_start",
+  "has_time",
+  "ja"
+ ],
+ "chars_per_s": {
+  "zh": 3.03,
+  "ja": 5.0
+ },
+ "cv": {
+  "auc_chorus": 0.798937533991143,
+  "auc_chorus_no_time": 0.7855183163701345,
+  "n_gold": 22
+ },
+ "input": "X",
+ "output": "probabilities"
+}

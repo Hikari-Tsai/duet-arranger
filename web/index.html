@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>對唱分配器 Duet Arranger</title>
+<meta name="description" content="把單人歌曲的歌詞自動分成兩人對唱（A / B / 合唱），兩人演唱秒數平均，輸出 KTV 字幕。">
+<style>
+:root {
+  --bg: #f7f7f5; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #e4e4df;
+  --a: #2f6fdb; --b: #d9731a; --ab: #8a4fd0; --accent: #1d1d1b; --accent-text: #ffffff; --warn: #c0392b;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161615; --panel: #1f1f1d; --text: #ecece8; --muted: #9b9b95; --line: #33332f;
+    --a: #6e9cf0; --b: #f0a058; --ab: #b48cf0; --accent: #ecece8; --accent-text: #161615; --warn: #ef6f5e;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161615; --panel: #1f1f1d; --text: #ecece8; --muted: #9b9b95; --line: #33332f;
+  --a: #6e9cf0; --b: #f0a058; --ab: #b48cf0; --accent: #ecece8; --accent-text: #161615; --warn: #ef6f5e;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.6 system-ui, -apple-system, "Segoe UI", "Noto Sans TC", "Microsoft JhengHei", "Hiragino Sans", sans-serif; }
+.wrap { max-width: 1080px; margin: 0 auto; padding: 24px 16px 64px; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+.sub { color: var(--muted); margin: 0 0 20px; }
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 820px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+textarea { width: 100%; min-height: 360px; resize: vertical; font: 14px/1.6 inherit; font-family: inherit;
+  padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); }
+textarea.drag { outline: 2px dashed var(--ab); }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+button, .btn, select, input[type=number], input[type=text] { font: inherit; padding: 6px 12px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--text); border-radius: 8px; }
+button, .btn { cursor: pointer; }
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+button:disabled { opacity: .5; cursor: default; }
+input[type=file] { display: none; }
+details { margin-top: 10px; color: var(--muted); }
+details .grid { display: grid; grid-template-columns: auto auto; gap: 6px 12px; align-items: center; margin-top: 8px; justify-content: start; }
+details input[type=number] { width: 80px; padding: 3px 6px; } details input[type=text] { width: 80px; padding: 3px 6px; }
+.hint { color: var(--muted); font-size: 13px; }
+#status { color: var(--muted); font-size: 13px; min-height: 1.6em; }
+#status.err { color: var(--warn); }
+.stats { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.stats b { color: var(--text); font-weight: 600; }
+.meter { display: flex; height: 10px; border-radius: 5px; overflow: hidden; margin: 8px 0 12px; background: var(--line); }
+.meter i { display: block; }
+.lines { max-height: 560px; overflow: auto; }
+.ln { display: grid; grid-template-columns: 46px 34px minmax(0, 1fr); gap: 8px; padding: 3px 6px; border-left: 4px solid transparent;
+  border-radius: 4px; align-items: baseline; }
+.ln.sec { margin-top: 10px; }
+.ln .t { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.ln .w { font-size: 12px; font-weight: 700; }
+.ln.A { border-color: var(--a); } .ln.A .w { color: var(--a); }
+.ln.B { border-color: var(--b); } .ln.B .w { color: var(--b); }
+.ln.AB { border-color: var(--ab); background: color-mix(in srgb, var(--ab) 12%, transparent); } .ln.AB .w { color: var(--ab); }
+.ln { cursor: pointer; }
+.empty { color: var(--muted); padding: 40px 0; text-align: center; }
+footer { margin-top: 28px; color: var(--muted); font-size: 13px; }
+footer a { color: inherit; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>對唱分配器 Duet Arranger</h1>
+  <p class="sub">貼上歌詞或上傳字幕檔，自動把單人歌分成兩人對唱：A、B 各唱的秒數差不多，在停頓和段落交界換人，副歌與重複段落合唱。全部在你的瀏覽器裡運算，歌詞不會上傳。</p>
+  <div class="cols">
+    <section class="card">
+      <textarea id="input" placeholder="貼上歌詞（段落之間空一行），或把 .lrc / .srt / .vtt / .ass 檔拖到這裡"></textarea>
+      <div class="bar">
+        <button class="primary" id="go" disabled>分配</button>
+        <label class="btn" for="file">上傳檔案</label>
+        <input type="file" id="file" accept=".txt,.lrc,.srt,.vtt,.ass,.ssa,text/plain">
+        <button id="demo">範例</button>
+        <span id="fmt" class="hint"></span>
+      </div>
+      <details>
+        <summary>設定</summary>
+        <div class="grid">
+          <label for="minSolo">每次獨唱至少（秒）</label><input type="number" id="minSolo" min="2" max="30" step="1" value="6">
+          <label for="maxSolo">獨唱超過幾秒開始換人（秒）</label><input type="number" id="maxSolo" min="10" max="90" step="1" value="24">
+          <label for="abMax">合唱比例上限（%）</label><input type="number" id="abMax" min="0" max="80" step="5" value="40">
+          <label for="abMin">合唱比例下限（%）</label><input type="number" id="abMin" min="0" max="60" step="5" value="15">
+          <label for="nA">A 的名稱</label><input type="text" id="nA" value="A">
+          <label for="nB">B 的名稱</label><input type="text" id="nB" value="B">
+          <label for="nAB">合唱的名稱</label><input type="text" id="nAB" value="合">
+        </div>
+      </details>
+      <p id="status">載入模型中…</p>
+    </section>
+    <section class="card">
+      <div id="result"><p class="empty">分配結果會顯示在這裡</p></div>
+      <div class="bar" id="dl" hidden>
+        <button data-k="lrc">下載 LRC</button><button data-k="srt">下載 SRT</button><button data-k="ass">下載 ASS（KTV 顏色）</button>
+        <button data-k="txt">下載 TXT</button><button data-k="json">JSON</button><button id="swap">A ⇄ B 對調</button>
+      </div>
+      <p class="hint" id="dlhint"></p>
+    </section>
+  </div>
+  <footer>
+    演算法說明與原始碼：<a href="https://github.com/Hikari-Tsai/duet-arranger">GitHub</a> ·
+    模型：<a href="https://huggingface.co/aaatmy/duet-arranger">Hugging Face</a>。
+    點一行可把它在 A → B → 合唱 之間切換。
+  </footer>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.wasm.min.js"></script>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
