@@ -186,5 +186,23 @@ $("#result").onclick = (e) => {
   cur.edited = true;
   render();
 };
+// Star count from the GitHub API (60 requests per hour without a token), cached for 10 minutes.
+async function stars() {
+  const KEY = "duet-arranger-stars", url = "https://api.github.com/repos/Hikari-Tsai/duet-arranger";
+  const show = (n) => { $("#starN").textContent = n.toLocaleString(); $("#starN").hidden = false; };
+  let cached = null;
+  try { cached = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
+  if (cached && Number.isFinite(cached.n)) show(cached.n);
+  if (cached && Date.now() - cached.t < 10 * 60 * 1000) return;
+  try {
+    const r = await fetch(url, { headers: { Accept: "application/vnd.github+json" } });
+    if (!r.ok) return;
+    const n = (await r.json()).stargazers_count;
+    if (!Number.isFinite(n)) return;
+    show(n);
+    try { localStorage.setItem(KEY, JSON.stringify({ n, t: Date.now() })); } catch (e) {}
+  } catch (e) {}
+}
+stars();
 ["#nA", "#nB", "#nAB"].forEach((id) => ($(id).oninput = () => cur && render()));
 load();

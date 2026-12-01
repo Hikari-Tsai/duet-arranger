@@ -60,13 +60,28 @@ details input[type=number] { width: 80px; padding: 3px 6px; } details input[type
 .ln.AB { border-color: var(--ab); background: color-mix(in srgb, var(--ab) 12%, transparent); } .ln.AB .w { color: var(--ab); }
 .ln { cursor: pointer; }
 .empty { color: var(--muted); padding: 40px 0; text-align: center; }
+.head { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; margin: 0 0 4px; }
+.head h1 { margin: 0; }
+.star { display: inline-flex; align-items: stretch; border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+  background: var(--panel); color: var(--text); text-decoration: none; font-size: 14px; line-height: 1; }
+.star span { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; }
+.star .n { border-left: 1px solid var(--line); background: var(--bg); font-weight: 600; font-variant-numeric: tabular-nums; }
+.star .n[hidden] { display: none; }
+.star svg { width: 16px; height: 16px; fill: #e3a008; }
+.star:hover { border-color: #e3a008; }
 footer { margin-top: 28px; color: var(--muted); font-size: 13px; }
 footer a { color: inherit; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>對唱分配器 Duet Arranger</h1>
+  <div class="head">
+    <h1>對唱分配器 Duet Arranger</h1>
+    <a class="star" id="star" href="https://github.com/Hikari-Tsai/duet-arranger" target="_blank" rel="noopener"
+       title="到 GitHub 按 Star 支持這個專案">
+      <span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.75.75 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z"/></svg>賞我星星</span><span class="n" id="starN" hidden aria-label="目前的星星數"></span>
+    </a>
+  </div>
   <p class="sub">貼上歌詞或上傳字幕檔，自動把單人歌分成兩人對唱：A、B 各唱的秒數差不多，在停頓和段落交界換人，副歌與重複段落合唱。全部在你的瀏覽器裡運算，歌詞不會上傳。</p>
   <div class="cols">
     <section class="card">
