@@ -347,7 +347,7 @@ EXPERIMENTS.md       全部實驗結果與解讀
 results/             實驗結果（彙總數字，無歌名、歌詞或音訊）
 hf/model/README.md   Hugging Face 模型說明
 hf/space/README.md   Hugging Face Space 設定
-.github/workflows/   推到 main 時自動部署 web/ 到 GitHub Pages
+.github/workflows/   推到 main（web/ 或 hf/space/ 有變更）時，自動部署 web/ 到 GitHub Pages 與 HF Space（需要 repo secret HF_TOKEN）
 ```
 
 ## 本機開發

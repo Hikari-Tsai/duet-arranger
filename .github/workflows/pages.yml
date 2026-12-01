@@ -1,8 +1,8 @@
-name: Deploy web to GitHub Pages
+name: Deploy web to GitHub Pages and HF Space
 on:
   push:
     branches: [main]
-    paths: ["web/**", ".github/workflows/pages.yml"]
+    paths: ["web/**", "hf/space/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,3 +25,27 @@ jobs:
           path: web
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  # Same web/ folder to the static Hugging Face Space. Needs the repo secret HF_TOKEN
+  # (a Hugging Face access token with write access); skipped when it is not set.
+  space:
+    runs-on: ubuntu-latest
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      SPACE: aaatmy/duet-arranger
+    steps:
+      - if: env.HF_TOKEN == ''
+        run: echo "::warning::HF_TOKEN secret is not set; the Hugging Face Space was not updated."
+      - if: env.HF_TOKEN != ''
+        uses: actions/checkout@v4
+      - if: env.HF_TOKEN != ''
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - if: env.HF_TOKEN != ''
+        run: pip install --quiet "huggingface_hub>=0.34"
+      - if: env.HF_TOKEN != ''
+        name: Upload web/ and the Space card
+        run: |
+          hf upload "$SPACE" web . --repo-type space --commit-message "Deploy ${GITHUB_SHA::7} from GitHub"
+          hf upload "$SPACE" hf/space/README.md README.md --repo-type space --commit-message "Space card ${GITHUB_SHA::7}"

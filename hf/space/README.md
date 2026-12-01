@@ -7,6 +7,8 @@ sdk: static
 license: mit
 app_file: index.html
 pinned: false
+models:
+  - aaatmy/duet-arranger
 short_description: Split a solo song's lyrics into a balanced two-singer duet
 ---
 
