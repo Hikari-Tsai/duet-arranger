@@ -1,11 +1,11 @@
-import { prep, features, arrange, describe, RULES, CHARS_PER_S, FEATS, langOf } from "./arranger.js";
+import { prep, features, boundaryFeatures, arrange, describe, RULES, CHARS_PER_S, FEATS, SW_FEATS, langOf } from "./arranger.js";
 import { parse, write } from "./formats.js";
 
 const HF = "https://huggingface.co/aaatmy/duet-arranger/resolve/main/";
 const ORT_DIST = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-let session = null, cfg = null, fileName = "", cur = null;
+let session = null, switchSession = null, cfg = null, fileName = "", cur = null;
 const PROBLEM = { balance: "兩人份量", ab_share: "合唱比例", short_solo: "獨唱太短", half_balance: "前後半首份量", long_solo: "獨唱太長" };
 
 // Original sample lyrics written for this demo (not from any real song).
@@ -39,32 +39,40 @@ const DEMO = `清晨的車站 人來人往
 如果你還記得 那天的溫度
 我會在這裡 等你回顧`;
 
-async function fetchFirst(paths, as) {
-  let err;
-  for (const p of paths) {
-    try {
-      const r = await fetch(p);
-      if (r.ok) return as === "json" ? r.json() : new Uint8Array(await r.arrayBuffer());
-      err = new Error(`${p}: HTTP ${r.status}`);
-    } catch (e) { err = e; }
+async function get(url, as) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+  return as === "json" ? r.json() : new Uint8Array(await r.arrayBuffer());
+}
+
+// Config and models always come from the same place: Hugging Face first, the bundled copy otherwise.
+async function loadFrom(base) {
+  const c = await get(base + "config.json", "json");
+  if (c.features.join() !== FEATS.join()) throw new Error("模型特徵和程式不一致");
+  const opts = { executionProviders: ["wasm"] };
+  const chorus = await ort.InferenceSession.create(await get(base + "chorus.onnx"), opts);
+  let sw = null;
+  if (c.switch_features) {
+    if (c.switch_features.join() !== SW_FEATS.join()) throw new Error("換人模型特徵和程式不一致");
+    sw = await ort.InferenceSession.create(await get(base + "switch.onnx"), opts);
   }
-  throw err;
+  return [c, chorus, sw];
 }
 
 async function load() {
-  try {
-    ort.env.wasm.wasmPaths = ORT_DIST;
-    ort.env.wasm.numThreads = 1;
-    cfg = await fetchFirst([HF + "config.json", "./model/config.json"], "json");
-    if (cfg.features.join() !== FEATS.join()) throw new Error("模型特徵和程式不一致");
-    Object.assign(CHARS_PER_S, cfg.chars_per_s);
-    const bytes = await fetchFirst([HF + "chorus.onnx", "./model/chorus.onnx"]);
-    session = await ort.InferenceSession.create(bytes, { executionProviders: ["wasm"] });
-    status("模型已載入，可以開始。");
-    $("#go").disabled = false;
-  } catch (e) {
-    status("模型載入失敗：" + e.message, true);
+  ort.env.wasm.wasmPaths = ORT_DIST;
+  ort.env.wasm.numThreads = 1;
+  let err;
+  for (const base of [HF, "./model/"]) {
+    try {
+      [cfg, session, switchSession] = await loadFrom(base);
+      Object.assign(CHARS_PER_S, cfg.chars_per_s);
+      status("模型已載入，可以開始。");
+      $("#go").disabled = false;
+      return;
+    } catch (e) { err = e; }
   }
+  status("模型載入失敗：" + err.message, true);
 }
 
 function status(msg, err = false) { $("#status").textContent = msg; $("#status").classList.toggle("err", err); }
@@ -89,6 +97,13 @@ async function run() {
   const probs = out[cfg.output].data;
   const pAb = Array.from({ length: p.texts.length }, (_, i) => probs[i * 2 + 1]);
   const R = rules();
+  if (switchSession) {
+    const n = p.texts.length;
+    const o = await switchSession.run({ [cfg.switch_input]: new ort.Tensor("float32", boundaryFeatures(song, X), [n - 1, SW_FEATS.length]) });
+    const q = o[cfg.output].data;
+    song.p_sw = [0, ...Array.from({ length: n - 1 }, (_, k) => q[k * 2 + 1])];
+    R.switch_base_rate = cfg.switch_base_rate;
+  }
   const res = arrange(song, pAb, R);
   // the checks use the relaxed turn lengths when the algorithm had to lower them
   cur = { song, labels: res.labels, R: res.relaxed ? { ...R, ...res.relaxed } : R, method: res.method,

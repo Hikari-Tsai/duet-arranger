@@ -110,3 +110,13 @@ for tag in ("", "_no_time"):
                                       for k in ("agree_perm_acc", "agree_switch_f1", "agree_f1_AB")},
         "n_songs": len(rs)}
 dump("arranger.json", {"chorus_model_cv": b["cv"], "evaluation": ev})
+
+# ---------------------------------------------------------------- switch model + consistency
+sweep = json.loads(Path("data/arrange/switch_sweep.json").read_text(encoding="utf-8"))
+dump("switch.json", {
+    "switch_model_cv": json.loads(Path("data/arrange/switch_cv.json").read_text(encoding="utf-8")),
+    "arranger_grid_22_songs": sweep,
+    "chosen": {"switch_weight": 1.0, "pause_bonus": 1.5, "tight_cost": 2.5, "consistency_weight": 0.5},
+    "stress_700_runs_default": {"old_rules": {"failing": 2, "switch_pause": 0.631, "switch_tight": 0.127, "repeat_consistency": 0.460},
+                                "current": {"failing": 3, "switch_pause": 0.670, "switch_tight": 0.085, "repeat_consistency": 0.783}},
+})

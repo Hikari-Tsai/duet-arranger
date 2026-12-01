@@ -8,6 +8,7 @@ SPACE=aaatmy/duet-arranger
 hf repos create "$MODEL" --type model --public --exist-ok
 hf upload "$MODEL" web/model/chorus.onnx chorus.onnx --repo-type model
 hf upload "$MODEL" web/model/config.json config.json --repo-type model
+hf upload "$MODEL" web/model/switch.onnx switch.onnx --repo-type model
 hf upload "$MODEL" hf/model/README.md README.md --repo-type model
 hf upload "$MODEL" python python --repo-type model --exclude "__pycache__/*"
 hf upload "$MODEL" LICENSE LICENSE --repo-type model

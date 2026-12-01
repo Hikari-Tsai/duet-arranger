@@ -5,11 +5,16 @@
 export const RULES = {
   min_solo_s: 6.0, min_ab_s: 4.0, max_solo_s: 24.0, max_span_lines: 32,
   balance_tol: 0.05, ab_range: [0.15, 0.40], half_tol: 0.35,
-  switch_cost: 1.0, section_bonus: 0.8, pause_bonus: 0.6, tight_cost: 0.8,
+  switch_cost: 1.0, section_bonus: 0.8, pause_bonus: 1.5, tight_cost: 2.5,
   same_solo_cost: 0.3, short_cost: 8.0, long_cost: 0.5,
   // search settings; arrange() raises them when a check fails (see ESCALATE)
   lam_range: 2.0, lam_iters: 14, mu_range: 3.0, mu_iters: 7, half_weight: 0.3, max_attempts: 4,
   split_halves: false,  // balance each half of the song with its own weight
+  // learned switch places: rule costs moved by switch_weight x (logit P(switch) - logit base rate);
+  // used when the song has p_sw (switch model output)
+  switch_weight: 1.0, switch_base_rate: 0.25,
+  // repeated lyrics should get the same parts (or A/B swapped); weight in the fine-tuning score
+  consistency_weight: 0.5,
 };
 
 // What to strengthen when a check fails. Only costs and search ranges change, never the checks.
@@ -160,6 +165,95 @@ export function features(song) {
   return X;
 }
 
+// ------------------------------------------------------------------ switch places (boundaries)
+const END_ZH = /[了吧呢嗎吗啊呀喔哦啦嘛耶唷哟呐嗯]$/;
+const END_JA = /[よねのかわさぞぜなや]$/;
+const START_CONJ = /^(但|可是|而|因為|因为|所以|就|卻|却|還|还|也|如果|只是|然後|然后|不過|不过|于是|於是|でも|だけど|だから|そして)/;
+const FIRST = /我|僕|俺|私|あたし|うち/;
+const SECOND = /你|妳|君|あなた|お前/;
+export const BFEATS = ["sim_prev", "rep_change", "gap", "gap_rel", "gap_rank", "overlap", "sec_change", "t_in_sec",
+  "pos_in_sec", "pos_mod2", "pos_mod4", "len_ratio", "dur_prev", "dur_next", "end_particle", "end_question",
+  "start_conj", "first_prev", "first_next", "second_prev", "second_next", "rhyme_prev2", "same_end_char", "lines_left_sec"];
+export const SW_FEATS = [...FEATS.map((f) => "prev_" + f), ...FEATS.map((f) => "next_" + f), ...BFEATS];
+const lastChar = (t) => { const c = [...t]; return c.length ? c[c.length - 1] : ""; };
+
+/** Float32Array of (n - 1) * SW_FEATS.length: the switch model input; row k = boundary k | k+1.
+ *  Missing timing gives NaN, as in training. X: features(song), if already computed. */
+export function boundaryFeatures(song, X = null) {
+  const { texts, dur, gap } = song, secs = song.sections, n = texts.length, F = FEATS.length, W = SW_FEATS.length;
+  X = X || features(song);
+  const s = simMatrix(texts);
+  const [st] = stripes(s);
+  const posGaps = [], valid = [];
+  for (let i = 1; i < n; i++) {
+    if (!Number.isNaN(gap[i])) { valid.push(gap[i]); if (gap[i] > 0) posGaps.push(gap[i]); }
+  }
+  const med = posGaps.length ? median(posGaps) : NaN;
+  const out = new Float32Array(Math.max(0, n - 1) * W);
+  let secStart = 0, t = 0;
+  for (let i = 1; i < n; i++) {
+    const a = texts[i - 1], b = texts[i];
+    t += dur[i - 1];
+    if (secs[i] !== secs[i - 1]) secStart = t;
+    const idx = [];
+    secs.forEach((v, k) => { if (v === secs[i]) idx.push(k); });
+    const j = idx.indexOf(i);
+    const g = gap[i], has = !Number.isNaN(g);
+    const ea = lastChar(a), eb = lastChar(b), e2 = i >= 2 ? lastChar(texts[i - 2]) : "";
+    const row = [
+      s[i - 1][i], (st[i] >= 2 ? 1 : 0) - (st[i - 1] >= 2 ? 1 : 0),
+      has ? Math.min(Math.max(g, -2), 10) : NaN, has && med > 0 ? g / med : NaN,
+      has && valid.length ? valid.filter((v) => v <= g).length / valid.length : NaN, +(has && g < 0),
+      +(secs[i] !== secs[i - 1]), t - secStart, j, j % 2, j % 4,
+      ulen(b) / Math.max(1, ulen(a)), Math.log(dur[i - 1]), Math.log(dur[i]),
+      +(END_ZH.test(a) || END_JA.test(a)), +/[?？]$/.test(a), +START_CONJ.test(b),
+      +FIRST.test(a), +FIRST.test(b), +SECOND.test(a), +SECOND.test(b),
+      +(!!ea && ea === e2), +(!!ea && ea === eb), idx.length - j,
+    ];
+    out.set(X.subarray((i - 1) * F, i * F), (i - 1) * W);
+    out.set(X.subarray(i * F, (i + 1) * F), (i - 1) * W + F);
+    out.set(row, (i - 1) * W + 2 * F);
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ repeated lyrics
+/** [i, j, L]: lines i..i+L-1 come back as lines j..j+L-1 (L >= 2); the longest blocks first. */
+export function repeatPairs(song, thr = 0.6, maxPairs = 40) {
+  if (song._pairs) return song._pairs;
+  const s = simMatrix(song.texts), n = s.length, out = [];
+  for (let off = 1; off < n; off++) {
+    let run = [];
+    for (let i = 0; i < n - off; i++) {
+      const hit = s[i][i + off] > thr;
+      if (hit) run.push(i);
+      if (run.length && (!hit || i === n - off - 1)) {
+        if (run.length >= 2) out.push([run[0], run[0] + off, run.length]);
+        run = [];
+      }
+    }
+  }
+  out.sort((x, y) => y[2] - x[2] || x[0] - y[0] || x[1] - y[1]);
+  song._pairs = out.slice(0, maxPairs);
+  return song._pairs;
+}
+
+const SWAP = { A: "B", B: "A", AB: "AB" };
+
+/** Share of repeated lines whose parts differ from the other occurrence (A/B swap allowed). */
+export function inconsistency(song, labels) {
+  let tot = 0, bad = 0;
+  for (const [i, j, L] of repeatPairs(song)) {
+    let same = 0, swap = 0;
+    for (let k = 0; k < L; k++) {
+      if (labels[i + k] !== labels[j + k]) same++;
+      if (labels[i + k] !== SWAP[labels[j + k]]) swap++;
+    }
+    bad += Math.min(same, swap); tot += L;
+  }
+  return tot ? bad / tot : 0;
+}
+
 // ------------------------------------------------------------------ arrangement search
 export function switchCosts(song, R) {
   const n = song.texts.length, c = new Array(n).fill(R.switch_cost), secs = song.sections;
@@ -169,6 +263,13 @@ export function switchCosts(song, R) {
     if (!Number.isNaN(g)) {
       if (g >= 1.0) c[i] -= R.pause_bonus;
       else if (g < 0.15) c[i] += R.tight_cost;
+    }
+  }
+  if (song.p_sw && R.switch_weight) {
+    const base = Math.log(R.switch_base_rate / (1 - R.switch_base_rate));
+    for (let i = 1; i < n; i++) {
+      const q = Math.min(Math.max(song.p_sw[i], 1e-3), 1 - 1e-3);
+      c[i] -= R.switch_weight * (Math.log(q / (1 - q)) - base);
     }
   }
   return c;
@@ -275,6 +376,7 @@ export function describe(song, labels, R) {
     short_solo: inner.filter((x) => x < R.min_solo_s).length,
     max_solo_s: solo.length ? Math.max(...solo) : 0, half_balance: Math.max(...half),
     switch_at_section: swIdx.length ? mean(swIdx.map((i) => +(song.sections[i] !== song.sections[i - 1]))) : 0,
+    repeat_consistency: 1 - inconsistency(song, labels),
   };
   if (song.has_time) {
     st.switch_tight = swIdx.length ? mean(swIdx.map((i) => +(gap[i] < 0.15))) : 0;
@@ -365,15 +467,18 @@ export function template(song, pAb) {
 const lt = (x, y) => x[0] < y[0] || (x[0] === y[0] && x[1] < y[1]);
 
 /** Greedy fine-tuning after the search. Always: move a switch between two solo turns by one line.
- *  Only while a check fails: give a whole turn another part (A, B or AB), accepted only when it
- *  removes a failed check without failing a new one. */
+ *  With consistency_weight: copy the parts of a repeated block onto its other occurrence (as they
+ *  are, or A/B swapped), never failing a check that passed before. Only while a check fails: give a whole turn another part (A, B or AB),
+ *  accepted only when it removes a failed check without failing a new one. */
 export function repair(song, labels, R, rounds = 30) {
   const sw = switchCosts(song, R);
   const score = (lab) => {
     const st = describe(song, lab, R);
     let c = 0;
     for (let i = 1; i < lab.length; i++) if (lab[i] !== lab[i - 1]) c += sw[i];
-    return [st.problems.length, st.balance + R.half_weight * st.half_balance + 0.02 * c, st.problems];
+    let v = st.balance + R.half_weight * st.half_balance + 0.02 * c;
+    if (R.consistency_weight) v += R.consistency_weight * (1 - st.repeat_consistency);
+    return [st.problems.length, v, st.problems];
   };
   let cur = [...labels], cs = score(cur);
   for (let r = 0; r < rounds; r++) {
@@ -386,6 +491,20 @@ export function repair(song, labels, R, rounds = 30) {
         if (which === 0) cand[i - 1] = b; else cand[i] = a;
         const c = score(cand);
         if (lt(c, cs) && (best === null || lt(c, best[0]))) best = [c, cand];
+      }
+    }
+    if (R.consistency_weight) {
+      for (const [i, j, L] of repeatPairs(song)) {
+        for (const [src, dst] of [[i, j], [j, i]]) {
+          for (const swap of [false, true]) {
+            const cand = [...cur];
+            for (let k = 0; k < L; k++) cand[dst + k] = swap ? SWAP[cur[src + k]] : cur[src + k];
+            if (cand.every((x, k) => x === cur[k])) continue;
+            const c = score(cand);
+            const noNew = c[2].every((x) => cs[2].includes(x));
+            if (lt(c, cs) && noNew && (best === null || lt(c, best[0]))) best = [c, cand];
+          }
+        }
       }
     }
     if (cs[0] > 0) {

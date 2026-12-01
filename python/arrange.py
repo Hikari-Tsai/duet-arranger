@@ -50,7 +50,7 @@ def pause_sections(times) -> list[int]:
     return out
 
 TRAIN = Path("data/train")
-MODEL = Path("data/models/arrange_chorus.pkl")
+MODEL = Path("data/models/arrange_chorus.pkl")   # chorus model (+ switch model since 2026-12-01)
 OUT = Path("data/arrange")
 KANA = re.compile(r"[぀-ヿ]")
 CHARS_PER_S = {"zh": 3.0, "ja": 5.0}  # replaced by the medians of the training songs in `train`
@@ -67,8 +67,8 @@ class Rules:
     half_tol: float = 0.35        # balance of each half of the song (checked, not optimised)
     switch_cost: float = 1.0
     section_bonus: float = 0.8    # switching where a section ends is cheaper
-    pause_bonus: float = 0.6      # ... or after a pause of >= 1 s
-    tight_cost: float = 0.8       # ... and dearer when the next line follows without a break
+    pause_bonus: float = 1.5      # ... or after a pause of >= 1 s (0.6 before 2026-12-01)
+    tight_cost: float = 2.5       # ... and dearer when the next line follows without a break (was 0.8)
     same_solo_cost: float = 0.3   # A, AB, A: the same singer again after a shared stretch
     short_cost: float = 8.0
     long_cost: float = 0.5        # per second above max_solo_s
@@ -80,6 +80,13 @@ class Rules:
     half_weight: float = 0.3
     max_attempts: int = 4
     split_halves: bool = False    # balance each half of the song with its own weight
+    # learned switch places: the rule costs are moved by switch_weight x (logit P(switch) - logit of
+    # the average switch rate); 0 = rules only
+    switch_weight: float = 1.0      # only used when the song has "p_sw" (switch model output)
+    switch_base_rate: float = 0.25   # set from the model's config.json
+    # repeated lyrics (e.g. every chorus) should get the same parts, or A/B swapped; weight of the
+    # share of repeated lines that break this, in the fine-tuning score (0 = off)
+    consistency_weight: float = 0.5
 
 
 def _short_turns(R: Rules, tot: float) -> dict:
@@ -202,6 +209,114 @@ def features(song: dict) -> np.ndarray:
     return X
 
 
+# ------------------------------------------------------------------ switch places (boundaries)
+END_ZH = re.compile(r"[了吧呢嗎吗啊呀喔哦啦嘛耶唷哟呐嗯]$")
+END_JA = re.compile(r"[よねのかわさぞぜなや]$")
+START_CONJ = re.compile(r"^(但|可是|而|因為|因为|所以|就|卻|却|還|还|也|如果|只是|然後|然后|不過|不过|于是|於是|でも|だけど|だから|そして)")
+FIRST = re.compile(r"我|僕|俺|私|あたし|うち")
+SECOND = re.compile(r"你|妳|君|あなた|お前")
+BFEATS = ["sim_prev", "rep_change", "gap", "gap_rel", "gap_rank", "overlap", "sec_change", "t_in_sec", "pos_in_sec",
+          "pos_mod2", "pos_mod4", "len_ratio", "dur_prev", "dur_next", "end_particle", "end_question", "start_conj",
+          "first_prev", "first_next", "second_prev", "second_next", "rhyme_prev2", "same_end_char", "lines_left_sec"]
+SW_FEATS = [f"prev_{f}" for f in FEATS] + [f"next_{f}" for f in FEATS] + BFEATS
+
+
+def boundary_features(song: dict, X: np.ndarray | None = None) -> np.ndarray:
+    """Input of the switch model. Row k describes the boundary between line k and line k+1."""
+    texts, dur, gap, secs = song["texts"], song["dur"], song["gap"], np.array(song["sections"])
+    n = len(texts)
+    X = features(song) if X is None else X
+    s = sim_matrix(texts)
+    st, _ = stripes(s)
+    pos_gaps = [g for g in gap[1:] if not np.isnan(g) and g > 0]
+    med = float(np.median(pos_gaps)) if pos_gaps else np.nan
+    valid = np.array([g for g in gap[1:] if not np.isnan(g)])
+    rows = []
+    sec_start_t, t = 0.0, 0.0
+    for i in range(1, n):
+        a, b = texts[i - 1], texts[i]
+        t += dur[i - 1]
+        if secs[i] != secs[i - 1]:
+            sec_start_t = t
+        idx = np.where(secs == secs[i])[0]
+        j = int(np.where(idx == i)[0][0])
+        g = gap[i]
+        has = not np.isnan(g)
+        ea, eb = a[-1:], b[-1:]
+        e2 = texts[i - 2][-1:] if i >= 2 else ""
+        rows.append(np.concatenate([X[i - 1], X[i], [
+            s[i - 1, i], float(st[i] >= 2) - float(st[i - 1] >= 2),
+            min(max(g, -2), 10) if has else np.nan, g / med if has and med and med > 0 else np.nan,
+            float((valid <= g).mean()) if has and len(valid) else np.nan, float(has and g < 0),
+            float(secs[i] != secs[i - 1]), t - sec_start_t, j, j % 2, j % 4,
+            len(b) / max(1, len(a)), math.log(dur[i - 1]), math.log(dur[i]),
+            float(bool(END_ZH.search(a) or END_JA.search(a))), float(bool(re.search(r"[?？]$", a))),
+            float(bool(START_CONJ.search(b))),
+            float(bool(FIRST.search(a))), float(bool(FIRST.search(b))),
+            float(bool(SECOND.search(a))), float(bool(SECOND.search(b))),
+            float(bool(ea) and ea == e2), float(bool(ea) and ea == eb), len(idx) - j,
+        ]]))
+    return np.array(rows, dtype=np.float32).reshape(-1, len(SW_FEATS))
+
+
+def switch_targets(labels) -> np.ndarray:
+    return np.array([labels[i] != labels[i - 1] for i in range(1, len(labels))])
+
+
+def fit_switch(songs):
+    from sklearn.ensemble import HistGradientBoostingClassifier
+
+    X = np.vstack([boundary_features(s) for s in songs])
+    y = np.concatenate([switch_targets(s["labels"]) for s in songs])
+    return HistGradientBoostingClassifier(max_iter=300, learning_rate=0.05, max_leaf_nodes=15, min_samples_leaf=40,
+                                          l2_regularization=1.0, random_state=0).fit(X, y)
+
+
+def p_switch(model, song) -> np.ndarray:
+    """P(the singer changes at line i) per line; 0.0 for the first line."""
+    if len(song["texts"]) < 2:
+        return np.zeros(len(song["texts"]))
+    return np.concatenate([[0.0], model.predict_proba(boundary_features(song))[:, 1]])
+
+
+# ------------------------------------------------------------------ repeated lyrics
+def repeat_pairs(song, thr=0.6, max_pairs=40) -> list[tuple[int, int, int]]:
+    """(i, j, L): lines i..i+L-1 come back as lines j..j+L-1 (same lines in the same order, L >= 2).
+    Same scan as stripes(); the longest blocks first."""
+    if "_pairs" in song:
+        return song["_pairs"]
+    s = sim_matrix(song["texts"])
+    n, out = len(s), []
+    for off in range(1, n):
+        run = []
+        for i in range(n - off):
+            hit = s[i, i + off] > thr
+            if hit:
+                run.append(i)
+            if run and (not hit or i == n - off - 1):
+                if len(run) >= 2:
+                    out.append((run[0], run[0] + off, len(run)))
+                run = []
+    out.sort(key=lambda r: (-r[2], r[0], r[1]))
+    song["_pairs"] = out[:max_pairs]
+    return song["_pairs"]
+
+
+SWAP = {"A": "B", "B": "A", "AB": "AB"}
+
+
+def inconsistency(song, labels) -> float:
+    """Share of repeated lines whose parts differ from the earlier occurrence (A/B swap allowed)."""
+    pairs = repeat_pairs(song)
+    tot = bad = 0
+    for i, j, L in pairs:
+        same = sum(labels[i + k] != labels[j + k] for k in range(L))
+        swap = sum(labels[i + k] != SWAP[labels[j + k]] for k in range(L))
+        bad += min(same, swap)
+        tot += L
+    return bad / tot if tot else 0.0
+
+
 # ------------------------------------------------------------------ chorus model
 def load_jsonl(p) -> list[dict]:
     return [json.loads(l) for l in open(p, encoding="utf-8")]
@@ -222,7 +337,7 @@ def fit(songs):
     X = np.vstack([features(s) for s in songs])
     y = np.concatenate([[l == "AB" for l in s["labels"]] for s in songs])
     return HistGradientBoostingClassifier(max_iter=300, learning_rate=0.05, max_leaf_nodes=15,
-                                          min_samples_leaf=40, l2_regularization=1.0).fit(X, y)
+                                          min_samples_leaf=40, l2_regularization=1.0, random_state=0).fit(X, y)
 
 
 def p_chorus(model, song) -> np.ndarray:
@@ -267,6 +382,9 @@ class Result:
 
 
 def switch_costs(song, R: Rules) -> np.ndarray:
+    """Cost of a switch at line i (i >= 1): rules for sections and pauses, moved by the switch model."""
+    if song.get("sw_cost") is not None:   # fixed costs (duet.switch_model experiments)
+        return np.asarray(song["sw_cost"], dtype=float)
     n = len(song["texts"])
     c = np.full(n, R.switch_cost)
     secs = song["sections"]
@@ -279,6 +397,12 @@ def switch_costs(song, R: Rules) -> np.ndarray:
                 c[i] -= R.pause_bonus
             elif g < 0.15:
                 c[i] += R.tight_cost
+    p = song.get("p_sw")
+    if p is not None and R.switch_weight:
+        base = math.log(R.switch_base_rate / (1 - R.switch_base_rate))
+        for i in range(1, n):
+            q = min(max(float(p[i]), 1e-3), 1 - 1e-3)
+            c[i] -= R.switch_weight * (math.log(q / (1 - q)) - base)
     return c
 
 
@@ -374,6 +498,7 @@ def describe(song, labels, R: Rules) -> dict:
         "short_solo": sum(s < R.min_solo_s for s in inner_solo),
         "max_solo_s": max(solo or [0]), "half_balance": max(half),
         "switch_at_section": float(np.mean([song["sections"][i] != song["sections"][i - 1] for i in sw_idx])) if sw_idx else 0.0,
+        "repeat_consistency": 1.0 - inconsistency(song, labels),
     }
     if song["has_time"]:
         st["switch_tight"] = float(np.mean([gap[i] < 0.15 for i in sw_idx])) if sw_idx else 0.0
@@ -481,8 +606,9 @@ def template(song, p_ab, R: Rules) -> list[str]:
 def repair(song, labels, R: Rules, rounds=30) -> list[str]:
     """Greedy fine-tuning after the search. Always: move a switch between two solo turns by one line
     when that evens out A and B (whole song and each half) without breaking a rule or switching
-    mid-phrase. Only while a check fails: give a whole turn another part (A, B or AB), accepted only
-    when it removes a failed check without failing a new one."""
+    mid-phrase. With consistency_weight: copy the parts of a repeated block onto its other occurrence
+    (as they are, or A/B swapped), never failing a check that passed before. Only while a check fails: give a whole turn another part (A, B or
+    AB), accepted only when it removes a failed check without failing a new one."""
     sw = switch_costs(song, R)
 
     def score(lab):
@@ -491,7 +617,10 @@ def repair(song, labels, R: Rules, rounds=30) -> list[str]:
         for i in range(1, len(lab)):
             if lab[i] != lab[i - 1]:
                 c += sw[i]
-        return (len(st["problems"]), st["balance"] + R.half_weight * st["half_balance"] + 0.02 * c), st["problems"]
+        v = st["balance"] + R.half_weight * st["half_balance"] + 0.02 * c
+        if R.consistency_weight:
+            v += R.consistency_weight * (1.0 - st["repeat_consistency"])
+        return (len(st["problems"]), v), st["problems"]
 
     cur = list(labels)
     cs, cprob = score(cur)
@@ -510,6 +639,18 @@ def repair(song, labels, R: Rules, rounds=30) -> list[str]:
                 c, _ = score(cand)
                 if c < cs and (best is None or c < best[0]):
                     best = (c, cand)
+        if R.consistency_weight:
+            for i, j, L in repeat_pairs(song):
+                for src, dst in ((i, j), (j, i)):
+                    for swap in (False, True):
+                        cand = list(cur)
+                        for k in range(L):
+                            cand[dst + k] = SWAP[cur[src + k]] if swap else cur[src + k]
+                        if cand == cur:
+                            continue
+                        c, prob = score(cand)
+                        if c < cs and all(x in cprob for x in prob) and (best is None or c < best[0]):
+                            best = (c, cand)
         if cs[0] > 0:
             start = 0
             for i in range(1, len(cur) + 1):
@@ -584,32 +725,49 @@ def arrange(song: dict, p_ab, R: Rules | None = None) -> Result:
 HF_REPO = "aaatmy/duet-arranger"
 
 
-class OnnxChorus:
-    """The published chorus model: chorus.onnx + config.json from a folder, or from Hugging Face."""
+class OnnxModels:
+    """The published models (chorus.onnx, switch.onnx, config.json) from a folder or Hugging Face.
+    Calling it gives P(chorus) per line; p_switch() gives P(switch) per line."""
 
     def __init__(self, model_dir: str | Path | None = None):
         import onnxruntime as ort
 
-        if model_dir is None:
+        def get(name):
+            if model_dir is not None:
+                return Path(model_dir) / name
             from huggingface_hub import hf_hub_download
 
-            onnx_path, cfg_path = (hf_hub_download(HF_REPO, f) for f in ("chorus.onnx", "config.json"))
-        else:
-            onnx_path, cfg_path = Path(model_dir) / "chorus.onnx", Path(model_dir) / "config.json"
-        self.cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+            return Path(hf_hub_download(HF_REPO, name))
+
+        self.cfg = json.loads(get("config.json").read_text(encoding="utf-8"))
         if self.cfg["features"] != FEATS:
             raise ValueError("the model was trained on other features than this code computes")
         CHARS_PER_S.update(self.cfg["chars_per_s"])
-        self.sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+        opts = {"providers": ["CPUExecutionProvider"]}
+        self.sess = ort.InferenceSession(str(get("chorus.onnx")), **opts)
+        self.switch = None
+        if self.cfg.get("switch_features"):
+            if self.cfg["switch_features"] != SW_FEATS:
+                raise ValueError("the switch model was trained on other features than this code computes")
+            self.switch = ort.InferenceSession(str(get("switch.onnx")), **opts)
 
     def __call__(self, song: dict) -> np.ndarray:
         out = self.sess.run([self.cfg["output"]], {self.cfg["input"]: features(song).astype(np.float32)})[0]
         return out[:, 1].astype(np.float64)
 
+    def p_switch(self, song: dict):
+        if self.switch is None or len(song["texts"]) < 2:
+            return None
+        out = self.switch.run([self.cfg["output"]], {self.cfg["switch_input"]: boundary_features(song)})[0]
+        return np.concatenate([[0.0], out[:, 1].astype(np.float64)])
+
+
+OnnxChorus = OnnxModels   # name used before 2026-12-01
+
 
 def arrange_text(text: str, name: str = "", model=None, R: Rules | None = None) -> tuple[dict, Result]:
     """Lyrics or a subtitle file's text -> (song, Result). `name` (file name) helps detect the format."""
-    model = model or OnnxChorus()
+    model = model or OnnxModels()
 
     def est_dur(t):
         return max(1, len(re.sub(r"\s", "", t)) / CHARS_PER_S.get(lang_of([t]), 3.0))
@@ -619,13 +777,18 @@ def arrange_text(text: str, name: str = "", model=None, R: Rules | None = None) 
         raise ValueError("need at least 4 lyric lines")
     song = prep(p["texts"], p["times"], p["sections"])
     song["format"] = p["format"]
+    R = R or Rules()
+    p_sw = model.p_switch(song) if hasattr(model, "p_switch") else None
+    if p_sw is not None:
+        song["p_sw"] = p_sw
+        R = replace(R, switch_base_rate=model.cfg["switch_base_rate"])
     return song, arrange(song, model(song), R)
 
 
 def cmd_run(a):
     R = Rules(min_solo_s=a.min_solo, max_solo_s=a.max_solo, ab_range=(a.ab_min, a.ab_max))
     names = dict(zip(("A", "B", "AB"), a.names.split(",")))
-    song, res = arrange_text(lyric_formats.read_text(a.input), Path(a.input).name, OnnxChorus(a.model_dir), R)
+    song, res = arrange_text(lyric_formats.read_text(a.input), Path(a.input).name, OnnxModels(a.model_dir), R)
     kind = (Path(a.output).suffix.lstrip(".").lower() if a.output else "txt") or "txt"
     body = lyric_formats.write(kind, song, res.labels, names)
     if body is None:
@@ -636,7 +799,7 @@ def cmd_run(a):
         print(body, end="")
     st = res.stats
     msg = (f"A {st['a_s']:.0f} s, B {st['b_s']:.0f} s (diff {st['balance']:.1%}), chorus {st['ab_share']:.0%}, "
-           f"{st['n_switch']} switches, method {res.method}")
+           f"{st['n_switch']} switches, repeats consistent {st['repeat_consistency']:.0%}, method {res.method}")
     if res.adjusted:
         msg += f"; adjusted for {', '.join(res.adjusted)}"
     if res.relaxed:
@@ -665,9 +828,14 @@ def cmd_train(a):
         print(f"fold {k} done", flush=True)
     cv = {"auc_chorus": roc_auc_score(ys, ps), "auc_chorus_no_time": roc_auc_score(ys, ps_nt), "n_gold": len(gold)}
     print(json.dumps(cv, indent=1))
-    m = fit(training_songs())
+    songs = training_songs()
+    m, ms = fit(songs), fit_switch(songs)
+    rate = float(np.mean(np.concatenate([switch_targets(s["labels"]) for s in songs])))
     MODEL.parent.mkdir(parents=True, exist_ok=True)
-    MODEL.write_bytes(pickle.dumps({"model": m, "feats": FEATS, "chars_per_s": dict(CHARS_PER_S), "cv": cv}))
+    MODEL.write_bytes(pickle.dumps({"model": m, "feats": FEATS, "chars_per_s": dict(CHARS_PER_S), "cv": cv,
+                                    "switch_model": ms, "switch_feats": SW_FEATS, "switch_base_rate": rate,
+                                    "switch_cv": json.loads((OUT / "switch_cv.json").read_text())
+                                    if (OUT / "switch_cv.json").exists() else None}))
     print("->", MODEL)
 
 
@@ -718,7 +886,7 @@ def main():
     ap.add_argument("input", nargs="?", help="run: lyrics (.txt) or subtitles (.lrc / .srt / .vtt / .ass)")
     ap.add_argument("-o", "--output", help="run: output file; the extension picks the format "
                                            "(.lrc .srt .ass .txt .json); default: TXT to stdout")
-    ap.add_argument("--model_dir", help="run: folder with chorus.onnx + config.json (default: download from HF)")
+    ap.add_argument("--model_dir", help="run: folder with chorus.onnx, switch.onnx, config.json (default: from HF)")
     ap.add_argument("--names", default="A,B,合", help="run: names written for A, B and the chorus")
     ap.add_argument("--min_solo", type=float, default=6.0, help="run: shortest solo turn (s)")
     ap.add_argument("--max_solo", type=float, default=24.0, help="run: solo turns longer than this are split (s)")

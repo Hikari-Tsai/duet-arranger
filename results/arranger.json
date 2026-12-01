@@ -1,7 +1,7 @@
 {
  "chorus_model_cv": {
-  "auc_chorus": 0.798937533991143,
-  "auc_chorus_no_time": 0.7855183163701345,
+  "auc_chorus": 0.8040386333618211,
+  "auc_chorus_no_time": 0.8011396744619687,
   "n_gold": 22
  },
  "evaluation": {

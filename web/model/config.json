@@ -29,10 +29,150 @@
   "ja": 5.0
  },
  "cv": {
-  "auc_chorus": 0.798937533991143,
-  "auc_chorus_no_time": 0.7855183163701345,
+  "auc_chorus": 0.8040386333618211,
+  "auc_chorus_no_time": 0.8011396744619687,
   "n_gold": 22
  },
+ "output": "probabilities",
  "input": "X",
- "output": "probabilities"
+ "switch_features": [
+  "prev_rel_pos",
+  "prev_rel_time",
+  "prev_sec_rel",
+  "prev_pos_in_sec",
+  "prev_sec_len",
+  "prev_sec_first",
+  "prev_sec_last",
+  "prev_char_len",
+  "prev_max_sim",
+  "prev_n_near",
+  "prev_n_exact",
+  "prev_stripe",
+  "prev_stripe_count",
+  "prev_sec_rep_frac",
+  "prev_nb_stripe",
+  "prev_occ_rank",
+  "prev_is_last_occ",
+  "prev_log_dur",
+  "prev_gap_prev",
+  "prev_gap_next",
+  "prev_same_start",
+  "prev_has_time",
+  "prev_ja",
+  "next_rel_pos",
+  "next_rel_time",
+  "next_sec_rel",
+  "next_pos_in_sec",
+  "next_sec_len",
+  "next_sec_first",
+  "next_sec_last",
+  "next_char_len",
+  "next_max_sim",
+  "next_n_near",
+  "next_n_exact",
+  "next_stripe",
+  "next_stripe_count",
+  "next_sec_rep_frac",
+  "next_nb_stripe",
+  "next_occ_rank",
+  "next_is_last_occ",
+  "next_log_dur",
+  "next_gap_prev",
+  "next_gap_next",
+  "next_same_start",
+  "next_has_time",
+  "next_ja",
+  "sim_prev",
+  "rep_change",
+  "gap",
+  "gap_rel",
+  "gap_rank",
+  "overlap",
+  "sec_change",
+  "t_in_sec",
+  "pos_in_sec",
+  "pos_mod2",
+  "pos_mod4",
+  "len_ratio",
+  "dur_prev",
+  "dur_next",
+  "end_particle",
+  "end_question",
+  "start_conj",
+  "first_prev",
+  "first_next",
+  "second_prev",
+  "second_next",
+  "rhyme_prev2",
+  "same_end_char",
+  "lines_left_sec"
+ ],
+ "switch_base_rate": 0.25024334621909505,
+ "switch_input": "X",
+ "switch_cv": {
+  "time": {
+   "learned_S": {
+    "auc": 0.691741814440477,
+    "ci": [
+     0.6294,
+     0.748
+    ],
+    "vs_rules": {
+     "diff": 0.08517218422804584,
+     "ci": [
+      0.023,
+      0.1439
+     ],
+     "p": 0.008
+    },
+    "vs_crf_S_time": {
+     "diff": 0.10622768262422078,
+     "ci": [
+      0.0378,
+      0.1729
+     ],
+     "p": 0.002
+    }
+   },
+   "rules": {
+    "auc": 0.6065696302124312,
+    "ci": [
+     0.5714,
+     0.6403
+    ]
+   }
+  },
+  "lyrics_only": {
+   "learned_S": {
+    "auc": 0.6523694244386612,
+    "ci": [
+     0.5859,
+     0.7138
+    ],
+    "vs_rules": {
+     "diff": 0.1523694244386612,
+     "ci": [
+      0.0859,
+      0.2138
+     ],
+     "p": 0.0
+    },
+    "vs_crf_S_lyrics": {
+     "diff": 0.06982085577679586,
+     "ci": [
+      0.0072,
+      0.1304
+     ],
+     "p": 0.022
+    }
+   },
+   "rules": {
+    "auc": 0.5,
+    "ci": [
+     0.5,
+     0.5
+    ]
+   }
+  }
+ }
 }
