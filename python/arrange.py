@@ -12,9 +12,12 @@ being predicted line by line:
     used when that does better.
 Songs without timing get line durations estimated from the character count.
 
+  (training and eval need the private training data of the duet-lyrics-splitter project)
   python -m duet.arrange train              # chorus model -> data/models/arrange_chorus.pkl (+ CV AUC)
   python -m duet.arrange eval               # 22 checked duets: arranger vs template vs the real parts
   python -m duet.arrange eval --no_time     # same, with the timing thrown away
+  python python/arrange.py run song.lrc -o song.duet.ass   # arrange a lyrics / subtitle file with the
+                                            # published ONNX model (downloaded from Hugging Face)
 """
 from __future__ import annotations
 
@@ -23,10 +26,15 @@ import json
 import math
 import pickle
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
+
+try:
+    from duet import lyric_formats
+except ImportError:  # standalone copy (python/ folder of the duet-arranger release)
+    import lyric_formats
 
 
 
@@ -64,6 +72,37 @@ class Rules:
     same_solo_cost: float = 0.3   # A, AB, A: the same singer again after a shared stretch
     short_cost: float = 8.0
     long_cost: float = 0.5        # per second above max_solo_s
+    # search settings; arrange() raises them when a check fails (see ESCALATE)
+    lam_range: float = 2.0
+    lam_iters: int = 14
+    mu_range: float = 3.0
+    mu_iters: int = 7
+    half_weight: float = 0.3
+    max_attempts: int = 4
+    split_halves: bool = False    # balance each half of the song with its own weight
+
+
+def _short_turns(R: Rules, tot: float) -> dict:
+    """In a short song one solo turn can cover half the song, and the A/B weight then just hands
+    the whole song to one singer; shorter turns (about a sixth of the song) force them to alternate."""
+    return {"max_solo_s": min(R.max_solo_s, max(1.5 * R.min_solo_s, tot / 6))}
+
+
+# What to strengthen when a check fails. Only costs and search ranges change, never the checks.
+ESCALATE = {
+    "balance": lambda R, tot: {"lam_range": R.lam_range * 4, "lam_iters": R.lam_iters + 6, "split_halves": True,
+                               **_short_turns(R, tot)},
+    "ab_share": lambda R, tot: {"mu_range": R.mu_range * 3, "mu_iters": R.mu_iters + 4},
+    "short_solo": lambda R, tot: {"short_cost": R.short_cost * 3},
+    "long_solo": lambda R, tot: {"long_cost": R.long_cost * 3},
+    "half_balance": lambda R, tot: {"half_weight": R.half_weight * 3, "split_halves": True, **_short_turns(R, tot)},
+}
+
+
+def RELAX(R: Rules) -> dict:
+    """When stronger costs are not enough (mostly short songs): shorten the minimum turn, at most
+    twice. This does change the checks."""
+    return {"min_solo_s": max(3, R.min_solo_s * 0.67), "min_ab_s": max(2, R.min_ab_s * 0.67)}
 
 
 # ------------------------------------------------------------------ song preparation
@@ -223,6 +262,8 @@ class Result:
     labels: list
     stats: dict = field(default_factory=dict)
     method: str = "dp"
+    adjusted: list = field(default_factory=list)   # checks that needed stronger costs
+    relaxed: dict | None = None                     # minimum turn lengths actually used, if lowered
 
 
 def switch_costs(song, R: Rules) -> np.ndarray:
@@ -241,11 +282,15 @@ def switch_costs(song, R: Rules) -> np.ndarray:
     return c
 
 
-def solve(song, p_ab, R: Rules, lam: float, mu: float) -> list[str]:
-    """Exact DP over runs. State: (end line, label of the last run, last solo singer)."""
+def solve(song, p_ab, R: Rules, lam, mu: float) -> list[str]:
+    """Exact DP over runs. State: (end line, label of the last run, last solo singer).
+    lam: one A/B weight, or (first-half weight, second-half weight, first line of the second half)."""
     n = len(p_ab)
     dur = song["dur"]
     cd = np.concatenate([[0], np.cumsum(dur)])
+    lc = None
+    if isinstance(lam, (tuple, list)):
+        lc = np.concatenate([[0], np.cumsum([(lam[0] if k < lam[2] else lam[1]) * d for k, d in enumerate(dur)])])
     eps = 1e-3
     e_ab = np.concatenate([[0], np.cumsum(-np.log(np.clip(p_ab, eps, 1)))])
     e_so = np.concatenate([[0], np.cumsum(-np.log(np.clip(1 - p_ab, eps, 1)))])
@@ -265,7 +310,8 @@ def solve(song, p_ab, R: Rules, lam: float, mu: float) -> list[str]:
                     if secs < R.min_ab_s and not (i == 0 or j == n):
                         c += R.short_cost
                 else:
-                    c = e_so[j] - e_so[i] + (lam if y == "A" else -lam) * secs
+                    w = lc[j] - lc[i] if lc is not None else lam * secs
+                    c = e_so[j] - e_so[i] + (w if y == "A" else -w)
                     if secs < R.min_solo_s:
                         c += R.short_cost + (R.min_solo_s - secs)
                     if secs > R.max_solo_s:
@@ -298,6 +344,11 @@ def seconds(labels, dur):
     return a, b, ab
 
 
+def half_mid(dur) -> int:
+    """First line of the second half (by sung seconds)."""
+    return int(np.searchsorted(np.cumsum(dur), float(np.sum(dur)) / 2))
+
+
 def describe(song, labels, R: Rules) -> dict:
     dur, gap, n = song["dur"], song["gap"], len(labels)
     a, b, ab = seconds(labels, dur)
@@ -311,7 +362,7 @@ def describe(song, labels, R: Rules) -> dict:
     inner_solo = [r[1] for r in runs if r[0] != "AB" and r[2] > 0 and r[3] < n]
     sw_idx = [r[2] for r in runs[1:]]
     half = []
-    mid = np.searchsorted(np.cumsum(dur), tot / 2)
+    mid = half_mid(dur)
     for sl in (slice(0, mid), slice(mid, n)):
         ha, hb, _ = seconds(labels[sl], dur[sl])
         half.append(abs(ha - hb) / max(1e-6, ha + hb))
@@ -349,8 +400,8 @@ def problems(st, R: Rules) -> list[str]:
 def tune(song, p_ab, R: Rules) -> list[str]:
     """Pick the AB weight mu (chorus share inside R.ab_range), then the A/B weight lam (balance)."""
     def balanced(mu):
-        lo, hi, best = -2.0, 2.0, None
-        for _ in range(14):
+        lo, hi, best = -R.lam_range, R.lam_range, None
+        for _ in range(R.lam_iters):
             lam = (lo + hi) / 2
             lab = solve(song, p_ab, R, lam, mu)
             a, b, _ = seconds(lab, song["dur"])
@@ -365,14 +416,47 @@ def tune(song, p_ab, R: Rules) -> list[str]:
                 hi = lam
         return best[1]
 
+    n, mid = len(p_ab), half_mid(song["dur"])
+
+    def half_bal(lab, s0, s1):
+        a, b, _ = seconds(lab[s0:s1], song["dur"][s0:s1])
+        return (a - b) / max(1e-6, a + b)
+
+    def balanced_halves(mu):
+        """Each half gets its own weight; the halves are tuned in turn (3 rounds)."""
+        lv, best = [0.0, 0.0], None
+        for _ in range(3):
+            for h in (0, 1):
+                lo, hi = -R.lam_range, R.lam_range
+                for _ in range(R.lam_iters):
+                    v = (lo + hi) / 2
+                    cand = [lv[0], v] if h else [v, lv[1]]
+                    lab = solve(song, p_ab, R, (cand[0], cand[1], mid), mu)
+                    b0, b1 = half_bal(lab, 0, mid), half_bal(lab, mid, n)
+                    sc = max(abs(b0), abs(b1))
+                    if best is None or sc < best[0]:
+                        best = (sc, lab, cand)
+                    bh = b1 if h else b0
+                    if abs(bh) <= R.balance_tol:
+                        break
+                    if bh > 0:
+                        lo = v
+                    else:
+                        hi = v
+                lv = best[2]
+            if best[0] <= R.balance_tol:
+                break
+        return best[1]
+
+    pick = balanced_halves if R.split_halves else balanced
     tot = song["dur"].sum()
-    mu, lab = 0.0, balanced(0.0)
+    mu, lab = 0.0, pick(0.0)
     share = seconds(lab, song["dur"])[2] / tot
     if share > R.ab_range[1] or share < R.ab_range[0]:
-        lo, hi = (0.0, 3.0) if share > R.ab_range[1] else (-3.0, 0.0)
-        for _ in range(7):
+        lo, hi = (0.0, R.mu_range) if share > R.ab_range[1] else (-R.mu_range, 0.0)
+        for _ in range(R.mu_iters):
             mu = (lo + hi) / 2
-            lab = balanced(mu)
+            lab = pick(mu)
             share = seconds(lab, song["dur"])[2] / tot
             if R.ab_range[0] <= share <= R.ab_range[1]:
                 break
@@ -395,16 +479,22 @@ def template(song, p_ab, R: Rules) -> list[str]:
 
 
 def repair(song, labels, R: Rules, rounds=30) -> list[str]:
-    """Greedy fine-tuning after the search: move a switch between two solo turns by one line when
-    that evens out A and B (whole song and each half) without breaking a rule or switching mid-phrase."""
+    """Greedy fine-tuning after the search. Always: move a switch between two solo turns by one line
+    when that evens out A and B (whole song and each half) without breaking a rule or switching
+    mid-phrase. Only while a check fails: give a whole turn another part (A, B or AB), accepted only
+    when it removes a failed check without failing a new one."""
     sw = switch_costs(song, R)
 
     def score(lab):
         st = describe(song, lab, R)
-        return (len(st["problems"]), st["balance"] + 0.3 * st["half_balance"]
-                + 0.02 * sum(sw[i] for i in range(1, len(lab)) if lab[i] != lab[i - 1]))
+        c = 0.0
+        for i in range(1, len(lab)):
+            if lab[i] != lab[i - 1]:
+                c += sw[i]
+        return (len(st["problems"]), st["balance"] + R.half_weight * st["half_balance"] + 0.02 * c), st["problems"]
 
-    cur, cs = list(labels), score(labels)
+    cur = list(labels)
+    cs, cprob = score(cur)
     for _ in range(rounds):
         best = None
         for i in range(1, len(cur)):
@@ -417,25 +507,144 @@ def repair(song, labels, R: Rules, rounds=30) -> list[str]:
                     cand[i - 1] = b
                 else:
                     cand[i] = a
-                c = score(cand)
+                c, _ = score(cand)
                 if c < cs and (best is None or c < best[0]):
                     best = (c, cand)
+        if cs[0] > 0:
+            start = 0
+            for i in range(1, len(cur) + 1):
+                if i < len(cur) and cur[i] == cur[start]:
+                    continue
+                for y in LAB:
+                    if y == cur[start]:
+                        continue
+                    cand = list(cur)
+                    cand[start:i] = [y] * (i - start)
+                    c, prob = score(cand)
+                    fixes = c[0] < cs[0] and all(x in cprob for x in prob)
+                    if fixes and (best is None or c < best[0]):
+                        best = (c, cand)
+                start = i
         if best is None:
             break
         cs, cur = best
+        cprob = describe(song, cur, R)["problems"]
     return cur
 
 
+def _key(st):
+    return (len(st["problems"]), st["balance"] + 0.3 * st["half_balance"])
+
+
+def search(song, p_ab, R: Rules, adjusted: list) -> Result:
+    res, cur = None, R
+    tot = float(np.sum(song["dur"]))
+    for k in range(R.max_attempts):
+        lab = repair(song, tune(song, p_ab, cur), cur)
+        st = describe(song, lab, R)
+        if res is None or _key(st) < _key(res.stats):
+            res = Result(lab, st, "dp+adjust" if k else "dp")
+        if not st["problems"]:
+            break
+        nxt = cur
+        for p in st["problems"]:
+            nxt = replace(nxt, **ESCALATE[p](nxt, tot))
+            if p not in adjusted:
+                adjusted.append(p)
+        cur = nxt
+    return res
+
+
 def arrange(song: dict, p_ab, R: Rules | None = None) -> Result:
+    """When a check fails, the costs behind it are raised and the search runs again (`adjusted`
+    lists those checks); if that is not enough, the minimum turn length is lowered (`relaxed`
+    gives the values actually used); last, a plain template if it fails fewer checks."""
     R = R or Rules()
-    lab = repair(song, tune(song, np.asarray(p_ab), R), R)
-    res = Result(lab, describe(song, lab, R), "dp")
+    p_ab = np.asarray(p_ab)
+    adjusted: list = []
+    res, used, Rr = search(song, p_ab, R, adjusted), R, R
+    for _ in range(2):
+        if not res.stats["problems"]:
+            break
+        Rr = replace(Rr, **RELAX(Rr))
+        r2 = search(song, p_ab, Rr, adjusted)
+        if len(r2.stats["problems"]) < len(res.stats["problems"]):
+            res, used = Result(r2.labels, r2.stats, "dp+relax"), Rr
+    res.relaxed = None if used is R else {"min_solo_s": used.min_solo_s, "min_ab_s": used.min_ab_s}
     if res.stats["problems"]:
         t = template(song, p_ab, R)
         ts = describe(song, t, R)
         if len(ts["problems"]) < len(res.stats["problems"]):
             res = Result(t, ts, "template")
+    res.adjusted = adjusted
     return res
+
+
+# ------------------------------------------------------------------ published model (ONNX)
+HF_REPO = "aaatmy/duet-arranger"
+
+
+class OnnxChorus:
+    """The published chorus model: chorus.onnx + config.json from a folder, or from Hugging Face."""
+
+    def __init__(self, model_dir: str | Path | None = None):
+        import onnxruntime as ort
+
+        if model_dir is None:
+            from huggingface_hub import hf_hub_download
+
+            onnx_path, cfg_path = (hf_hub_download(HF_REPO, f) for f in ("chorus.onnx", "config.json"))
+        else:
+            onnx_path, cfg_path = Path(model_dir) / "chorus.onnx", Path(model_dir) / "config.json"
+        self.cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+        if self.cfg["features"] != FEATS:
+            raise ValueError("the model was trained on other features than this code computes")
+        CHARS_PER_S.update(self.cfg["chars_per_s"])
+        self.sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+
+    def __call__(self, song: dict) -> np.ndarray:
+        out = self.sess.run([self.cfg["output"]], {self.cfg["input"]: features(song).astype(np.float32)})[0]
+        return out[:, 1].astype(np.float64)
+
+
+def arrange_text(text: str, name: str = "", model=None, R: Rules | None = None) -> tuple[dict, Result]:
+    """Lyrics or a subtitle file's text -> (song, Result). `name` (file name) helps detect the format."""
+    model = model or OnnxChorus()
+
+    def est_dur(t):
+        return max(1, len(re.sub(r"\s", "", t)) / CHARS_PER_S.get(lang_of([t]), 3.0))
+
+    p = lyric_formats.parse(text, name, est_dur)
+    if len(p["texts"]) < 4:
+        raise ValueError("need at least 4 lyric lines")
+    song = prep(p["texts"], p["times"], p["sections"])
+    song["format"] = p["format"]
+    return song, arrange(song, model(song), R)
+
+
+def cmd_run(a):
+    R = Rules(min_solo_s=a.min_solo, max_solo_s=a.max_solo, ab_range=(a.ab_min, a.ab_max))
+    names = dict(zip(("A", "B", "AB"), a.names.split(",")))
+    song, res = arrange_text(lyric_formats.read_text(a.input), Path(a.input).name, OnnxChorus(a.model_dir), R)
+    kind = (Path(a.output).suffix.lstrip(".").lower() if a.output else "txt") or "txt"
+    body = lyric_formats.write(kind, song, res.labels, names)
+    if body is None:
+        raise SystemExit(f"cannot write .{kind}: the input has no timing (use .txt or .json)")
+    if a.output:
+        Path(a.output).write_text(body, encoding="utf-8")
+    else:
+        print(body, end="")
+    st = res.stats
+    msg = (f"A {st['a_s']:.0f} s, B {st['b_s']:.0f} s (diff {st['balance']:.1%}), chorus {st['ab_share']:.0%}, "
+           f"{st['n_switch']} switches, method {res.method}")
+    if res.adjusted:
+        msg += f"; adjusted for {', '.join(res.adjusted)}"
+    if res.relaxed:
+        msg += f"; shortest solo lowered to {res.relaxed['min_solo_s']:.1f} s"
+    if st["problems"]:
+        msg += f"; still failing: {', '.join(st['problems'])}"
+    import sys
+    print(msg, file=sys.stderr)
 
 
 # ------------------------------------------------------------------ CLI
@@ -504,11 +713,22 @@ def cmd_eval(a):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["train", "eval"])
-    ap.add_argument("--no_time", action="store_true")
+    ap = argparse.ArgumentParser(description="Split a solo song into a balanced two-singer duet.")
+    ap.add_argument("cmd", choices=["train", "eval", "run"])
+    ap.add_argument("input", nargs="?", help="run: lyrics (.txt) or subtitles (.lrc / .srt / .vtt / .ass)")
+    ap.add_argument("-o", "--output", help="run: output file; the extension picks the format "
+                                           "(.lrc .srt .ass .txt .json); default: TXT to stdout")
+    ap.add_argument("--model_dir", help="run: folder with chorus.onnx + config.json (default: download from HF)")
+    ap.add_argument("--names", default="A,B,合", help="run: names written for A, B and the chorus")
+    ap.add_argument("--min_solo", type=float, default=6.0, help="run: shortest solo turn (s)")
+    ap.add_argument("--max_solo", type=float, default=24.0, help="run: solo turns longer than this are split (s)")
+    ap.add_argument("--ab_min", type=float, default=0.15, help="run: lowest share of chorus (0-1)")
+    ap.add_argument("--ab_max", type=float, default=0.40, help="run: highest share of chorus (0-1)")
+    ap.add_argument("--no_time", action="store_true", help="eval: throw the timing away")
     a = ap.parse_args()
-    {"train": cmd_train, "eval": cmd_eval}[a.cmd](a)
+    if a.cmd == "run" and not a.input:
+        ap.error("run needs an input file")
+    {"train": cmd_train, "eval": cmd_eval, "run": cmd_run}[a.cmd](a)
 
 
 if __name__ == "__main__":

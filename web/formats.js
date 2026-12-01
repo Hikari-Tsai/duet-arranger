@@ -17,6 +17,27 @@ export function detect(text, name = "") {
   return "txt";
 }
 
+// Lyrics pasted without line breaks: cut lines over `max` characters at spaces / punctuation into
+// pieces of about `target` characters, so that one line is not a whole verse.
+export function splitLong(t, max = 40, target = 20) {
+  if ([...t].length <= max) return [t];
+  const parts = t.split(/(?<=[，。！？、；,.!?;])|\s+/).map((x) => x.trim()).filter(Boolean);
+  const out = [];
+  let cur = "";
+  for (const p of parts) {
+    const glue = cur && !/[，。！？、；,.!?;]$/.test(cur) ? " " : "";
+    if (cur && [...(cur + glue + p)].length > target) { out.push(cur); cur = p; } else cur += glue + p;
+  }
+  if (cur) out.push(cur);
+  const hard = [];
+  for (const piece of out) {
+    const ch = [...piece];
+    if (ch.length <= max) hard.push(piece);
+    else for (let i = 0; i < ch.length; i += target) hard.push(ch.slice(i, i + target).join(""));
+  }
+  return hard;
+}
+
 function plain(text) {
   const texts = [], sections = [];
   let sec = 0, pending = false;
@@ -24,7 +45,7 @@ function plain(text) {
     const t = clean(raw);
     if (!t || HEADING.test(t)) { pending = texts.length > 0; continue; }
     if (pending) { sec++; pending = false; }
-    texts.push(t); sections.push(sec);
+    for (const piece of splitLong(t)) { texts.push(piece); sections.push(sec); }
   }
   return { texts, times: null, sections: sec ? sections : null };
 }

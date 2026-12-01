@@ -7,7 +7,25 @@ export const RULES = {
   balance_tol: 0.05, ab_range: [0.15, 0.40], half_tol: 0.35,
   switch_cost: 1.0, section_bonus: 0.8, pause_bonus: 0.6, tight_cost: 0.8,
   same_solo_cost: 0.3, short_cost: 8.0, long_cost: 0.5,
+  // search settings; arrange() raises them when a check fails (see ESCALATE)
+  lam_range: 2.0, lam_iters: 14, mu_range: 3.0, mu_iters: 7, half_weight: 0.3, max_attempts: 4,
+  split_halves: false,  // balance each half of the song with its own weight
 };
+
+// What to strengthen when a check fails. Only costs and search ranges change, never the checks.
+// In a short song one solo turn can cover half the song, and the A/B weight then just hands the
+// whole song to one singer; shorter turns (about a sixth of the song) force them to alternate.
+const shortTurns = (R, tot) => ({ max_solo_s: Math.min(R.max_solo_s, Math.max(1.5 * R.min_solo_s, tot / 6)) });
+const ESCALATE = {
+  balance: (R, tot) => ({ lam_range: R.lam_range * 4, lam_iters: R.lam_iters + 6, split_halves: true, ...shortTurns(R, tot) }),
+  ab_share: (R) => ({ mu_range: R.mu_range * 3, mu_iters: R.mu_iters + 4 }),
+  short_solo: (R) => ({ short_cost: R.short_cost * 3 }),
+  long_solo: (R) => ({ long_cost: R.long_cost * 3 }),
+  half_balance: (R, tot) => ({ half_weight: R.half_weight * 3, split_halves: true, ...shortTurns(R, tot) }),
+};
+// When stronger costs are not enough (mostly short songs, where 6-second turns leave room for only
+// one or two switches): shorten the minimum turn, at most twice. This does change the checks.
+const RELAX = (R) => ({ min_solo_s: Math.max(3, R.min_solo_s * 0.67), min_ab_s: Math.max(2, R.min_ab_s * 0.67) });
 export const CHARS_PER_S = { zh: 3.0, ja: 5.0 };
 const KANA = /[぀-ヿ]/;
 const LAB = ["A", "B", "AB"];
@@ -158,9 +176,11 @@ export function switchCosts(song, R) {
 
 const clip = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 
-/** Exact DP over runs. State: (end line, label of the last run, last solo singer). */
+/** Exact DP over runs. State: (end line, label of the last run, last solo singer).
+ *  lam: one A/B weight, or [first-half weight, second-half weight, first line of the second half]. */
 export function solve(song, pAb, R, lam, mu) {
   const n = pAb.length, cd = cumsum0(song.dur), eps = 1e-3;
+  const lc = Array.isArray(lam) ? cumsum0(song.dur.map((d, k) => (k < lam[2] ? lam[0] : lam[1]) * d)) : null;
   const eAb = cumsum0(Array.from(pAb, (p) => -Math.log(clip(p, eps, 1))));
   const eSo = cumsum0(Array.from(pAb, (p) => -Math.log(clip(1 - p, eps, 1))));
   const sw = switchCosts(song, R);
@@ -176,7 +196,8 @@ export function solve(song, pAb, R, lam, mu) {
           c = eAb[j] - eAb[i] + mu * secs;
           if (secs < R.min_ab_s && !(i === 0 || j === n)) c += R.short_cost;
         } else {
-          c = eSo[j] - eSo[i] + (y === "A" ? lam : -lam) * secs;
+          const w = lc ? lc[j] - lc[i] : lam * secs;
+          c = eSo[j] - eSo[i] + (y === "A" ? w : -w);
           if (secs < R.min_solo_s) c += R.short_cost + (R.min_solo_s - secs);
           if (secs > R.max_solo_s) c += R.long_cost * (secs - R.max_solo_s);
         }
@@ -220,6 +241,13 @@ export function seconds(labels, dur) {
   return [a, b, ab];
 }
 
+/** First line of the second half (by sung seconds). */
+export function halfMid(dur) {
+  const tot = sum(dur), cum = cumsum0(dur).slice(1);
+  const mid = cum.findIndex((x) => x >= tot / 2);
+  return mid < 0 ? dur.length : mid;
+}
+
 export function describe(song, labels, R) {
   const { dur, gap } = song, n = labels.length;
   const [a, b, ab] = seconds(labels, dur);
@@ -234,9 +262,7 @@ export function describe(song, labels, R) {
   const solo = runs.filter((r) => r[0] !== "AB").map((r) => r[1]);
   const inner = runs.filter((r) => r[0] !== "AB" && r[2] > 0 && r[3] < n).map((r) => r[1]);
   const swIdx = runs.slice(1).map((r) => r[2]);
-  const cum = cumsum0(dur).slice(1);
-  let mid = cum.findIndex((x) => x >= tot / 2);
-  if (mid < 0) mid = n;
+  const mid = halfMid(dur);
   const half = [[0, mid], [mid, n]].map(([s0, s1]) => {
     const [ha, hb] = seconds(labels.slice(s0, s1), dur.slice(s0, s1));
     return Math.abs(ha - hb) / Math.max(1e-6, ha + hb);
@@ -270,8 +296,8 @@ export function problems(st, R) {
 
 export function tune(song, pAb, R) {
   const balanced = (mu) => {
-    let lo = -2.0, hi = 2.0, best = null;
-    for (let it = 0; it < 14; it++) {
+    let lo = -R.lam_range, hi = R.lam_range, best = null;
+    for (let it = 0; it < R.lam_iters; it++) {
       const lam = (lo + hi) / 2;
       const lab = solve(song, pAb, R, lam, mu);
       const [a, b] = seconds(lab, song.dur);
@@ -282,14 +308,42 @@ export function tune(song, pAb, R) {
     }
     return best[1];
   };
+  const n = pAb.length, mid = halfMid(song.dur);
+  const halfBal = (lab, s0, s1) => {
+    const [a, b] = seconds(lab.slice(s0, s1), song.dur.slice(s0, s1));
+    return (a - b) / Math.max(1e-6, a + b);
+  };
+  // Each half gets its own weight; the halves are tuned in turn (3 rounds).
+  const balancedHalves = (mu) => {
+    let l = [0, 0], best = null;
+    for (let round = 0; round < 3; round++) {
+      for (const h of [0, 1]) {
+        let lo = -R.lam_range, hi = R.lam_range;
+        for (let it = 0; it < R.lam_iters; it++) {
+          const v = (lo + hi) / 2, lv = h ? [l[0], v] : [v, l[1]];
+          const lab = solve(song, pAb, R, [lv[0], lv[1], mid], mu);
+          const b0 = halfBal(lab, 0, mid), b1 = halfBal(lab, mid, n);
+          const sc = Math.max(Math.abs(b0), Math.abs(b1));
+          if (best === null || sc < best[0]) best = [sc, lab, lv];
+          const bh = h ? b1 : b0;
+          if (Math.abs(bh) <= R.balance_tol) break;
+          if (bh > 0) lo = v; else hi = v;
+        }
+        l = best[2];
+      }
+      if (best[0] <= R.balance_tol) break;
+    }
+    return best[1];
+  };
+  const pick = (mu) => (R.split_halves ? balancedHalves(mu) : balanced(mu));
   const tot = sum(song.dur);
-  let lab = balanced(0.0);
+  let lab = pick(0.0);
   let share = seconds(lab, song.dur)[2] / tot;
   if (share > R.ab_range[1] || share < R.ab_range[0]) {
-    let [lo, hi] = share > R.ab_range[1] ? [0.0, 3.0] : [-3.0, 0.0];
-    for (let it = 0; it < 7; it++) {
+    let [lo, hi] = share > R.ab_range[1] ? [0.0, R.mu_range] : [-R.mu_range, 0.0];
+    for (let it = 0; it < R.mu_iters; it++) {
       const mu = (lo + hi) / 2;
-      lab = balanced(mu);
+      lab = pick(mu);
       share = seconds(lab, song.dur)[2] / tot;
       if (R.ab_range[0] <= share && share <= R.ab_range[1]) break;
       if (share > R.ab_range[1]) lo = mu; else hi = mu;
@@ -310,13 +364,16 @@ export function template(song, pAb) {
 
 const lt = (x, y) => x[0] < y[0] || (x[0] === y[0] && x[1] < y[1]);
 
+/** Greedy fine-tuning after the search. Always: move a switch between two solo turns by one line.
+ *  Only while a check fails: give a whole turn another part (A, B or AB), accepted only when it
+ *  removes a failed check without failing a new one. */
 export function repair(song, labels, R, rounds = 30) {
   const sw = switchCosts(song, R);
   const score = (lab) => {
     const st = describe(song, lab, R);
     let c = 0;
     for (let i = 1; i < lab.length; i++) if (lab[i] !== lab[i - 1]) c += sw[i];
-    return [st.problems.length, st.balance + 0.3 * st.half_balance + 0.02 * c];
+    return [st.problems.length, st.balance + R.half_weight * st.half_balance + 0.02 * c, st.problems];
   };
   let cur = [...labels], cs = score(cur);
   for (let r = 0; r < rounds; r++) {
@@ -331,20 +388,65 @@ export function repair(song, labels, R, rounds = 30) {
         if (lt(c, cs) && (best === null || lt(c, best[0]))) best = [c, cand];
       }
     }
+    if (cs[0] > 0) {
+      let start = 0;
+      for (let i = 1; i <= cur.length; i++) {
+        if (i < cur.length && cur[i] === cur[start]) continue;
+        for (const y of LAB) {
+          if (y === cur[start]) continue;
+          const cand = [...cur];
+          for (let k = start; k < i; k++) cand[k] = y;
+          const c = score(cand);
+          const fixes = c[0] < cs[0] && c[2].every((x) => cs[2].includes(x));
+          if (fixes && (best === null || lt(c, best[0]))) best = [c, cand];
+        }
+        start = i;
+      }
+    }
     if (best === null) break;
     [cs, cur] = best;
   }
   return cur;
 }
 
-/** Returns {labels, stats, method}. pAb: P(both sing this line) per line, from the chorus model. */
+const key = (st) => [st.problems.length, st.balance + 0.3 * st.half_balance];
+
+function search(song, pAb, R, adjusted) {
+  let res = null, cur = R;
+  for (let k = 0; k < R.max_attempts; k++) {
+    const lab = repair(song, tune(song, pAb, cur), cur);
+    const st = describe(song, lab, R);
+    if (res === null || lt(key(st), key(res.stats))) res = { labels: lab, stats: st, method: k ? "dp+adjust" : "dp" };
+    if (!st.problems.length) break;
+    let next = { ...cur };
+    for (const p of st.problems) {
+      next = { ...next, ...ESCALATE[p](next, sum(song.dur)) };
+      if (!adjusted.includes(p)) adjusted.push(p);
+    }
+    cur = next;
+  }
+  return res;
+}
+
+/** Returns {labels, stats, method, adjusted, relaxed}. pAb: P(both sing this line) per line, from
+ *  the chorus model. When a check fails, the costs behind it are raised and the search runs again
+ *  (`adjusted` lists those checks); if that is not enough, the minimum turn length is lowered and
+ *  `relaxed` gives the values actually used. */
 export function arrange(song, pAb, R = RULES) {
-  const lab = repair(song, tune(song, pAb, R), R);
-  let res = { labels: lab, stats: describe(song, lab, R), method: "dp" };
+  R = { ...RULES, ...R };
+  const adjusted = [];
+  let res = search(song, pAb, R, adjusted), used = R, Rr = R;
+  for (let k = 0; k < 2 && res.stats.problems.length; k++) {
+    Rr = { ...Rr, ...RELAX(Rr) };
+    const r2 = search(song, pAb, Rr, adjusted);
+    if (r2.stats.problems.length < res.stats.problems.length) { res = { ...r2, method: "dp+relax" }; used = Rr; }
+  }
+  res.relaxed = used === R ? null : { min_solo_s: used.min_solo_s, min_ab_s: used.min_ab_s };
   if (res.stats.problems.length) {
     const t = template(song, pAb);
     const ts = describe(song, t, R);
-    if (ts.problems.length < res.stats.problems.length) res = { labels: t, stats: ts, method: "template" };
+    if (ts.problems.length < res.stats.problems.length) res = { labels: t, stats: ts, method: "template", relaxed: null };
   }
+  res.adjusted = adjusted;
   return res;
 }

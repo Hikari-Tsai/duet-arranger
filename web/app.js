@@ -6,6 +6,7 @@ const ORT_DIST = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 let session = null, cfg = null, fileName = "", cur = null;
+const PROBLEM = { balance: "兩人份量", ab_share: "合唱比例", short_solo: "獨唱太短", half_balance: "前後半首份量", long_solo: "獨唱太長" };
 
 // Original sample lyrics written for this demo (not from any real song).
 const DEMO = `清晨的車站 人來人往
@@ -89,7 +90,9 @@ async function run() {
   const pAb = Array.from({ length: p.texts.length }, (_, i) => probs[i * 2 + 1]);
   const R = rules();
   const res = arrange(song, pAb, R);
-  cur = { song, labels: res.labels, R, method: res.method };
+  // the checks use the relaxed turn lengths when the algorithm had to lower them
+  cur = { song, labels: res.labels, R: res.relaxed ? { ...R, ...res.relaxed } : R, method: res.method,
+    adjusted: res.adjusted, relaxed: res.relaxed, edited: false };
   render();
   status(song.has_time ? "已依字幕時間分配。" : "沒有時間軸：依字數估計每行秒數；段落之間空一行會讓換人位置更自然。");
 }
@@ -103,7 +106,7 @@ function render() {
   const fmtT = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
   let h = `<div class="stats"><span>${esc(n.A)} <b>${st.a_s.toFixed(0)}</b> 秒</span><span>${esc(n.B)} <b>${st.b_s.toFixed(0)}</b> 秒</span>
     <span>差距 <b>${(st.balance * 100).toFixed(1)}%</b></span><span>${esc(n.AB)}唱 <b>${(st.ab_share * 100).toFixed(0)}%</b></span>
-    <span>換人 <b>${st.n_switch}</b> 次</span>${st.problems.length ? `<span style="color:var(--warn)">未達標：${st.problems.join("、")}</span>` : ""}</div>
+    <span>換人 <b>${st.n_switch}</b> 次</span></div>${note(st)}
     <div class="meter"><i style="width:${pct(st.a_s - abS)}%;background:var(--a)"></i><i style="width:${pct(abS)}%;background:var(--ab)"></i><i style="width:${pct(st.b_s - abS)}%;background:var(--b)"></i></div><div class="lines">`;
   song.texts.forEach((t, i) => {
     const sec = i && (song.sections[i] !== song.sections[i - 1]) ? " sec" : "";
@@ -113,6 +116,19 @@ function render() {
   $("#dl").hidden = false;
   document.querySelectorAll("#dl [data-k]").forEach((b) => { b.disabled = !song.times && ["lrc", "srt", "ass"].includes(b.dataset.k); });
   $("#dlhint").textContent = song.times ? "" : "沒有時間軸，只能下載 TXT / JSON；上傳 LRC 或 SRT 可下載字幕檔。";
+}
+
+function note(st) {
+  const out = [];
+  if (cur.adjusted.length && !cur.edited)
+    out.push(`已自動調整（${cur.adjusted.map((p) => PROBLEM[p]).join("、")}）`);
+  if (cur.relaxed && !cur.edited)
+    out.push(`這首歌較短，每次獨唱最短自動放寬為 ${cur.relaxed.min_solo_s.toFixed(1)} 秒`);
+  if (st.problems.length) {
+    const why = Math.max(...cur.song.dur) > 30 ? "：有一行歌詞非常長，請在換句的地方換行" : "";
+    out.push(`<span style="color:var(--warn)">${cur.edited ? "手動修改後" : "仍"}未達標：${st.problems.map((p) => PROBLEM[p]).join("、")}${why}</span>`);
+  }
+  return out.length ? `<p class="hint" style="margin:4px 0 0">${out.join(" · ")}</p>` : "";
 }
 
 function download(kind) {
@@ -152,6 +168,7 @@ $("#result").onclick = (e) => {
   const el = e.target.closest(".ln"); if (!el || !cur) return;
   const i = +el.dataset.i;
   cur.labels[i] = { A: "B", B: "AB", AB: "A" }[cur.labels[i]];
+  cur.edited = true;
   render();
 };
 ["#nA", "#nB", "#nAB"].forEach((id) => ($(id).oninput = () => cur && render()));

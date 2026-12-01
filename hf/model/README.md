@@ -38,6 +38,15 @@ two-singer duet for KTV subtitles. A dynamic-programming search then balances th
 
 No lyrics, audio or training data are distributed with this model.
 
+## Usage (Python)
+`python/` in this repo (and in GitHub) is the full arranger: features, the balanced
+dynamic-programming search with automatic adjustment, and subtitle readers and writers.
+
+```bash
+pip install numpy onnxruntime huggingface_hub
+python python/arrange.py run song.lrc -o song.duet.ass    # .lrc .srt .ass .txt .json
+```
+
 ## Usage (onnxruntime-web)
 ```js
 const s = await ort.InferenceSession.create("https://huggingface.co/aaatmy/duet-arranger/resolve/main/chorus.onnx");
