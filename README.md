@@ -4,6 +4,7 @@
 
 - **線上使用：** [GitHub Pages](https://hikari-tsai.github.io/duet-arranger/) · [Hugging Face Space](https://huggingface.co/spaces/aaatmy/duet-arranger)
 - **模型（ONNX）：** [aaatmy/duet-arranger](https://huggingface.co/aaatmy/duet-arranger)
+- **實驗結果：** [EXPERIMENTS.md](EXPERIMENTS.md)（音訊標註、只看歌詞的模型、主動學習、分配器評估與壓力測試；數字在 [`results/`](results)）
 - 全部在瀏覽器裡運算，貼上的歌詞和上傳的檔案不會離開你的電腦。
 
 ## 設計目標
@@ -192,9 +193,12 @@ python/
   lyric_formats.py   讀寫 TXT / LRC / SRT / VTT / ASS（與 web/formats.js 相同）
 scripts/
   export_onnx.py     scikit-learn 模型 → ONNX，並檢查輸出一致
+  export_results.py  在訓練專案中把實驗結果彙總成 results/*.json（只有彙總數字）
   dump_reference.py  在訓練專案中輸出 Python 的參考結果
   check.mjs          檢查 JS 版與 Python 版的特徵、分配一致
   deploy_hf.sh       上傳模型（含 Python 版）與 Space 到 Hugging Face
+EXPERIMENTS.md       全部實驗結果與解讀
+results/             實驗結果（彙總數字，無歌名、歌詞或音訊）
 hf/model/README.md   Hugging Face 模型說明
 hf/space/README.md   Hugging Face Space 設定
 .github/workflows/   推到 main 時自動部署 web/ 到 GitHub Pages

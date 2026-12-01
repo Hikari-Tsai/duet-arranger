@@ -38,6 +38,8 @@ two-singer duet for KTV subtitles. A dynamic-programming search then balances th
 
 No lyrics, audio or training data are distributed with this model.
 
+All experiments, in Traditional Chinese: audio labelling pipeline, lyrics-only models (human vs automatic labels), active learning, arranger evaluation and stress test. See [EXPERIMENTS.md](EXPERIMENTS.md); the numbers are in `results/`.
+
 ## Usage (Python)
 `python/` in this repo (and in GitHub) is the full arranger: features, the balanced
 dynamic-programming search with automatic adjustment, and subtitle readers and writers.

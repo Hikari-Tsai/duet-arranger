@@ -1,0 +1,83 @@
+{
+ "target_precision": 0.92,
+ "threshold": 0.9110294891678069,
+ "n_lines": 1398,
+ "n_songs": 22,
+ "prefill_acc": 0.8362,
+ "table": [
+  {
+   "thr": 0.5,
+   "hidden": 0.9971,
+   "acc_hidden": 0.8357,
+   "acc_shown": 1.0,
+   "err_hidden": 229
+  },
+  {
+   "thr": 0.7,
+   "hidden": 0.8784,
+   "acc_hidden": 0.8542,
+   "acc_shown": 0.7059,
+   "err_hidden": 179
+  },
+  {
+   "thr": 0.8,
+   "hidden": 0.6502,
+   "acc_hidden": 0.8878,
+   "acc_shown": 0.7403,
+   "err_hidden": 102
+  },
+  {
+   "thr": 0.85,
+   "hidden": 0.4721,
+   "acc_hidden": 0.9045,
+   "acc_shown": 0.7751,
+   "err_hidden": 63
+  },
+  {
+   "thr": 0.9,
+   "hidden": 0.2475,
+   "acc_hidden": 0.9191,
+   "acc_shown": 0.8089,
+   "err_hidden": 28
+  },
+  {
+   "thr": 0.93,
+   "hidden": 0.1266,
+   "acc_hidden": 0.9492,
+   "acc_shown": 0.8198,
+   "err_hidden": 9
+  },
+  {
+   "thr": 0.95,
+   "hidden": 0.0558,
+   "acc_hidden": 0.9615,
+   "acc_shown": 0.8288,
+   "err_hidden": 3
+  },
+  {
+   "thr": 0.97,
+   "hidden": 0.0114,
+   "acc_hidden": 0.8125,
+   "acc_shown": 0.8365,
+   "err_hidden": 3
+  },
+  {
+   "thr": 0.98,
+   "hidden": 0.0029,
+   "acc_hidden": 0.5,
+   "acc_shown": 0.8372,
+   "err_hidden": 2
+  },
+  {
+   "thr": 0.99,
+   "hidden": 0.0014,
+   "acc_hidden": 0.0,
+   "acc_shown": 0.8374,
+   "err_hidden": 2
+  }
+ ],
+ "auc": 0.6562,
+ "threshold_cv": 0.9110294891678069,
+ "hidden_at_threshold": 0.2003,
+ "acc_hidden_at_threshold": 0.9214
+}

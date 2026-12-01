@@ -1,0 +1,13 @@
+{
+ "description": "350 duets x (with timing, lyrics only) = 700 runs per setting; number of runs that still fail a check",
+ "runs": 700,
+ "settings": {
+  "default":            {"before_auto_adjust": 15, "after_auto_adjust": 2},
+  "min_solo_10s":       {"before_auto_adjust": 16, "after_auto_adjust": 4},
+  "chorus_0_to_20pct":  {"before_auto_adjust": 16, "after_auto_adjust": 3},
+  "max_solo_12s":       {"before_auto_adjust": 13, "after_auto_adjust": 3},
+  "chorus_30_to_60pct": {"before_auto_adjust": 15, "after_auto_adjust": 1}
+ },
+ "note": "the 2 default-setting failures are lyrics with a whole verse on one line (70-150 s); plain-text input is now split into shorter lines first",
+ "ms_per_song": 15
+}

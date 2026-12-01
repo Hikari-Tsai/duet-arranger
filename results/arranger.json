@@ -1,0 +1,103 @@
+{
+ "chorus_model_cv": {
+  "auc_chorus": 0.798937533991143,
+  "auc_chorus_no_time": 0.7855183163701345,
+  "n_gold": 22
+ },
+ "evaluation": {
+  "with_timing": {
+   "arranged": {
+    "balance": 0.0097,
+    "half_balance": 0.1024,
+    "ab_share": 0.3076,
+    "switch_per_min": 2.4292,
+    "min_solo_s": 13.0818,
+    "max_solo_s": 25.26,
+    "short_solo": 0.0,
+    "switch_at_section": 0.2956,
+    "switch_tight": 0.117,
+    "switch_pause": 0.6609,
+    "songs_failing_a_check": 0
+   },
+   "original": {
+    "balance": 0.172,
+    "half_balance": 0.315,
+    "ab_share": 0.3476,
+    "switch_per_min": 5.5252,
+    "min_solo_s": 3.8209,
+    "max_solo_s": 31.8045,
+    "short_solo": 5.6818,
+    "switch_at_section": 0.1361,
+    "switch_tight": 0.4965,
+    "switch_pause": 0.3084,
+    "songs_failing_a_check": 22
+   },
+   "template": {
+    "balance": 0.324,
+    "half_balance": 0.6417,
+    "ab_share": 0.2753,
+    "switch_per_min": 2.6253,
+    "min_solo_s": 15.7905,
+    "max_solo_s": 68.7736,
+    "short_solo": 1.3636,
+    "switch_at_section": 0.441,
+    "switch_tight": 0.3908,
+    "switch_pause": 0.5079,
+    "songs_failing_a_check": 20
+   },
+   "agreement_with_real_parts": {
+    "agree_perm_acc": 0.5263,
+    "agree_switch_f1": 0.2454,
+    "agree_f1_AB": 0.5514
+   },
+   "n_songs": 22
+  },
+  "lyrics_only": {
+   "arranged": {
+    "balance": 0.0103,
+    "half_balance": 0.1167,
+    "ab_share": 0.2713,
+    "switch_per_min": 2.0724,
+    "min_solo_s": 21.0375,
+    "max_solo_s": 26.2916,
+    "short_solo": 0.0,
+    "switch_at_section": 0.0,
+    "switch_tight": null,
+    "switch_pause": null,
+    "songs_failing_a_check": 0
+   },
+   "original": {
+    "balance": 0.1355,
+    "half_balance": 0.2756,
+    "ab_share": 0.3421,
+    "switch_per_min": 6.8414,
+    "min_solo_s": 3.9344,
+    "max_solo_s": 29.8819,
+    "short_solo": 6.5909,
+    "switch_at_section": 0.0,
+    "switch_tight": null,
+    "switch_pause": null,
+    "songs_failing_a_check": 21
+   },
+   "template": {
+    "balance": 0.6184,
+    "half_balance": 1.0,
+    "ab_share": 0.2411,
+    "switch_per_min": 2.3595,
+    "min_solo_s": 13.2363,
+    "max_solo_s": 92.6526,
+    "short_solo": 1.3182,
+    "switch_at_section": 0.0,
+    "switch_tight": null,
+    "switch_pause": null,
+    "songs_failing_a_check": 22
+   },
+   "agreement_with_real_parts": {
+    "agree_perm_acc": 0.5302,
+    "agree_switch_f1": 0.1379,
+    "agree_f1_AB": 0.5404
+   },
+   "n_songs": 22
+  }
+ }
+}
