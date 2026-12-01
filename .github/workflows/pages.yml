@@ -45,7 +45,14 @@ jobs:
       - if: env.HF_TOKEN != ''
         run: pip install --quiet "huggingface_hub>=0.34"
       - if: env.HF_TOKEN != ''
-        name: Upload web/ and the Space card
+        name: Mirror web/ and the Space card in one commit
+        # The Space ends up with exactly web/ + README.md + its own .gitattributes:
+        # files removed from web/ are deleted there too.
         run: |
-          hf upload "$SPACE" web . --repo-type space --commit-message "Deploy ${GITHUB_SHA::7} from GitHub"
-          hf upload "$SPACE" hf/space/README.md README.md --repo-type space --commit-message "Space card ${GITHUB_SHA::7}"
+          mkdir stage
+          cp -r web/. stage/
+          cp hf/space/README.md stage/README.md
+          hf download "$SPACE" .gitattributes --repo-type space --local-dir stage
+          rm -rf stage/.cache
+          hf upload "$SPACE" stage . --repo-type space --delete "*" \
+            --commit-message "Deploy ${GITHUB_SHA::7} from GitHub"
