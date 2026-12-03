@@ -4,7 +4,7 @@
 
 - **線上使用：** [GitHub Pages](https://hikari-tsai.github.io/duet-arranger/) · [Hugging Face Space](https://huggingface.co/spaces/aaatmy/duet-arranger)
 - **模型（ONNX）：** [aaatmy/duet-arranger](https://huggingface.co/aaatmy/duet-arranger)
-- **實驗結果：** [EXPERIMENTS.md](EXPERIMENTS.md)（音訊標註、只看歌詞的模型、主動學習、分配器評估與壓力測試；數字在 [`results/`](results)）
+- **實驗結果：** [EXPERIMENTS.md](EXPERIMENTS.md)（音訊標註、只看歌詞的模型、主動學習、AUC／ROC／PR 曲線、分配器評估與壓力測試；數字在 [`results/`](results)，圖在 [`figures/`](figures)）
 - 全部在瀏覽器裡運算，貼上的歌詞和上傳的檔案不會離開你的電腦。
 
 ## 設計目標
@@ -147,7 +147,7 @@ print(res.labels, res.stats["balance"], res.adjusted, res.relaxed)
 | 其他 | `has_time` | 有沒有時間軸 |
 | | `ja` | 是否日文 |
 
-最重要的是重複程度（`stripe`、`stripe_count`、`is_last_occ`、`sec_rep_frac`），也就是「副歌、最後一次副歌」。
+依排列重要度，最重要的是在全曲的位置（`rel_pos`、`rel_time`），其次是重複程度（`sec_rep_frac`、`max_sim`、`nb_stripe`），也就是「歌曲後半、重複出現的段落」。見 [EXPERIMENTS.md 6.2 節](EXPERIMENTS.md#62-特徵重要度)。
 
 - **訓練資料：** 350 首真實對唱歌曲。標籤來自另一條自動流程：人聲分離、聲紋分群、合唱偵測，再由 LLM 修正。這些標籤約 84% 正確。30% 的歌另外以「拿掉時間軸」的版本加入訓練，讓模型也能處理純文字歌詞。
 - **評估：** 用 22 首人工逐行核對過的對唱做 5 折交叉驗證，測試歌不出現在訓練資料中。
@@ -340,10 +340,13 @@ python/
 scripts/
   export_onnx.py     scikit-learn 模型 → ONNX，並檢查輸出一致
   export_results.py  在訓練專案中把實驗結果彙總成 results/*.json（只有彙總數字）
+  export_curves.py   在訓練專案中重算 5 折測試預測，輸出 ROC／PR／校準曲線點到 results/curves.json
+  plot_results.py    從 results/*.json 畫出 figures/*.png（EXPERIMENTS.md 的圖表）
   dump_reference.py  在訓練專案中輸出 Python 的參考結果
   check.mjs          檢查 JS 版與 Python 版的特徵、分配一致
   deploy_hf.sh       上傳模型（含 Python 版）與 Space 到 Hugging Face
-EXPERIMENTS.md       全部實驗結果與解讀
+EXPERIMENTS.md       全部實驗結果、圖表與解讀
+figures/             EXPERIMENTS.md 的圖表
 results/             實驗結果（彙總數字，無歌名、歌詞或音訊）
 hf/model/README.md   Hugging Face 模型說明
 hf/space/README.md   Hugging Face Space 設定
