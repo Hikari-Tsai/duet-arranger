@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>對唱分配器 Duet Arranger</title>
+<link rel="icon" href="logo.svg" type="image/svg+xml">
 <meta name="description" content="把單人歌曲的歌詞自動分成兩人對唱（A / B / 合唱），兩人演唱秒數平均，輸出 KTV 字幕。">
 <style>
 :root {
@@ -61,7 +62,8 @@ details input[type=number] { width: 80px; padding: 3px 6px; } details input[type
 .ln { cursor: pointer; }
 .empty { color: var(--muted); padding: 40px 0; text-align: center; }
 .head { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; margin: 0 0 4px; }
-.head h1 { margin: 0; }
+.head h1 { margin: 0; display: flex; align-items: center; gap: 10px; }
+.head h1 .logo { flex: none; width: 34px; height: 34px; }
 .star { display: inline-flex; align-items: stretch; border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
   background: var(--panel); color: var(--text); text-decoration: none; font-size: 14px; line-height: 1; }
 .star span { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; }
@@ -76,7 +78,7 @@ footer a { color: inherit; }
 <body>
 <div class="wrap">
   <div class="head">
-    <h1>對唱分配器 Duet Arranger</h1>
+    <h1><img class="logo" src="logo.svg" alt="" width="34" height="34">對唱分配器 Duet Arranger</h1>
     <a class="star" id="star" href="https://github.com/Hikari-Tsai/duet-arranger" target="_blank" rel="noopener"
        title="到 GitHub 按 Star 支持這個專案">
       <span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.75.75 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z"/></svg>賞我星星</span><span class="n" id="starN" hidden aria-label="目前的星星數"></span>

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="web/logo.svg" alt="duet-arranger logo" width="120">
+</p>
+
 # 對唱分配器 Duet Arranger
 
 把**單人演唱的歌**自動分成**兩人對唱**：每一行歌詞標成 A、B 或合唱（AB），可直接輸出 KTV 字幕。
